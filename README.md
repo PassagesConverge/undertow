@@ -1,0 +1,216 @@
+# Lanesong
+
+Streams audio from any app/program on your computer into a Discord voice channel,
+using a virtual audio cable + FFmpeg + discord.py.
+
+## How it works
+
+```
+[App/Program] -> outputs audio to -> [Virtual Audio Device] -> FFmpeg captures it -> discord.py plays it in VC
+```
+
+You route whatever program's audio you want (Spotify, a game, a media player, OBS, etc.)
+to a virtual audio device instead of your speakers. FFmpeg treats that virtual device
+like a microphone input and discord.py streams it straight into the channel.
+
+---
+
+## 1. Set up the virtual audio device
+
+### macOS — BlackHole
+```bash
+brew install blackhole-2ch
+```
+1. Open **Audio MIDI Setup** (Spotlight search it).
+2. Click **+** (bottom left) → **Create Multi-Output Device**.
+3. Check both your normal speakers/headphones AND **BlackHole 2ch**.
+   (This lets you still hear the audio locally while it's also sent to BlackHole.)
+4. In the app whose audio you want to stream (or in System Settings → Sound → Output),
+   set the output to either **BlackHole 2ch** directly, or the **Multi-Output Device**
+   if you want to hear it too.
+
+### Windows — VB-Cable
+1. Download VB-Cable from https://vb-audio.com/Cable/ and install it.
+2. In Windows Sound settings, set the target app's output device to
+   **CABLE Input (VB-Audio Virtual Cable)**.
+3. Optional: to also hear it locally, open Windows Sound settings →
+   Recording tab → enable **Listen to this device** on "CABLE Output", and route it
+   to your headphones/speakers.
+
+---
+
+## 2. Install FFmpeg
+
+- macOS: `brew install ffmpeg`
+- Windows: download a build from https://www.gyan.dev/ffmpeg/builds/ and add the
+  `bin` folder to your PATH.
+
+Find your virtual device's exact name/index (you'll need this for `.env`):
+
+```bash
+# macOS
+ffmpeg -f avfoundation -list_devices true -i ""
+# Look for something like: [AVFoundation input device] [2] BlackHole 2ch
+# -> AUDIO_DEVICE would be ":2"
+
+# Windows
+ffmpeg -list_devices true -f dshow -i dummy
+# Look for: "CABLE Output (VB-Audio Virtual Cable)"
+# -> AUDIO_DEVICE would be that exact string
+```
+
+---
+
+## 3. Create the Discord bot
+
+1. Go to https://discord.com/developers/applications → **New Application**.
+2. Go to the **Bot** tab → **Reset Token** → copy it (you'll paste it into `.env`).
+3. Under **Privileged Gateway Intents**, enable **Message Content Intent**.
+4. Go to **OAuth2 → URL Generator**:
+   - Scopes: `bot`
+   - Bot Permissions: `Connect`, `Speak`, `View Channels`, `Send Messages`
+5. Open the generated URL and authorize the bot into your server.
+
+---
+
+## 4. Install and run
+
+```bash
+cd lanesong
+python3 -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+Edit `.env`:
+- Paste your bot token
+- Set `PLATFORM` to `mac` or `windows`
+- Set `AUDIO_DEVICE` to whatever you found in step 2
+
+Run it:
+```bash
+python bot.py
+```
+
+---
+
+## 5. Use it
+
+In your Discord server, from within a voice channel:
+
+```
+!join      -> bot joins your current voice channel
+!stream    -> starts streaming the virtual audio device into the channel
+!stop      -> stops streaming (bot stays connected)
+!leave     -> disconnects the bot entirely
+```
+
+---
+
+## Audio quality
+
+By default the bot now encodes with FFmpeg's `libopus` directly (via `FFmpegOpusAudio`)
+instead of letting discord.py re-encode PCM in Python. This gives full control over:
+
+- **`OPUS_BITRATE`** — should match your voice channel's configured bitrate, found under
+  the channel's Settings → Overview → Bitrate. A non-boosted server caps at 96 kbps;
+  Boost Level 1/2/3 allow 128/256/384 kbps respectively. Setting this higher than the
+  channel allows won't help — Discord will just clamp/degrade it. Ask a server admin to
+  raise the channel bitrate if you want to push past the default.
+- **`OPUS_APPLICATION`** — `audio` (default) is tuned for music/mixed content; `voip` is
+  speech-optimized and will sound noticeably worse for music at the same bitrate.
+- VBR (variable bitrate) and max compression effort are on by default in `bot.py` — these
+  improve perceptual quality at a given bitrate with no real downside (encoding is a bit
+  slower, but playback/decode cost is unaffected).
+
+**Requirement:** your FFmpeg build needs `libopus` support. Check with:
+```bash
+ffmpeg -encoders | grep opus
+```
+Homebrew's `ffmpeg` includes it by default; if you installed a minimal build and don't see
+`libopus` listed, reinstall with `brew reinstall ffmpeg`.
+
+**Ceiling:** even maxed out, this is still Opus — Discord's voice protocol doesn't support
+anything else. At 128 kbps in `audio` mode, Opus is close to perceptually transparent for
+most listeners, so this mainly matters if you're on a boosted server pushing 256–384 kbps.
+
+## Packaged desktop app (no command line needed)
+
+There's now a point-and-click GUI (`gui_app.py`) that wraps everything above:
+paste your bot token, pick your server/channel/audio device from dropdowns, click
+Stream. FFmpeg is bundled inside the packaged app itself — someone using the built
+app never installs FFmpeg or touches a terminal.
+
+### Getting a built app without needing a Windows machine
+
+`.github/workflows/build.yml` builds both platforms in the cloud using GitHub Actions:
+
+1. Push this project to a GitHub repo.
+2. Go to the repo's **Actions** tab → **Build desktop app** → **Run workflow**
+   (or just push a tag like `v1.0.0` and it runs automatically).
+3. Wait a few minutes, then open the finished run and download the
+   **Lanesong-mac** and **Lanesong-windows** artifacts.
+
+That gives you a `.app` (zipped) and a standalone `.exe`, each with FFmpeg baked in,
+built on real macOS/Windows runners — no Windows machine required on your end.
+
+### Building locally instead (optional)
+
+```bash
+pip install -r requirements-dev.txt
+# Download a static ffmpeg build once and place it at:
+#   resources/ffmpeg-mac      (macOS, e.g. from evermeet.cx/ffmpeg)
+#   resources/ffmpeg-win.exe  (Windows, e.g. from gyan.dev/ffmpeg/builds)
+
+# macOS:
+pyinstaller --windowed --name "Lanesong" \
+  --icon "resources/icon.icns" \
+  --add-binary "resources/ffmpeg-mac:resources" \
+  --add-data "resources/icon.png:resources" gui_app.py
+
+# Windows (run this ON a Windows machine — PyInstaller doesn't cross-compile):
+pyinstaller --windowed --onefile --name "Lanesong" ^
+  --icon "resources/icon.ico" ^
+  --add-binary "resources/ffmpeg-win.exe;resources" ^
+  --add-data "resources/icon.png;resources" gui_app.py
+```
+
+The output lands in `dist/`.
+
+### What the end user actually has to do
+
+1. Install the virtual audio driver **once** — this still needs its own installer,
+   there's no way around a system audio driver requiring one:
+   - Mac: download and run the BlackHole 2ch `.pkg` from https://existential.audio/blackhole/
+   - Windows: download and run the VB-Cable installer from https://vb-audio.com/Cable/
+2. Set the app whose sound they want to stream to output to BlackHole/VB-Cable.
+3. Open the downloaded app, paste the bot token, pick server/channel/device, click Stream.
+
+No Python, no FFmpeg install, no terminal.
+
+### Honest caveats
+
+- **No code signing.** macOS Gatekeeper will show an "unidentified developer" warning
+  (right-click → Open bypasses it) and Windows SmartScreen will flag it as an
+  unrecognized publisher (click "More info" → "Run anyway"). Avoiding these warnings
+  entirely requires an Apple Developer certificate ($99/yr, plus notarization) and a
+  Windows code-signing certificate — worth it only if you're distributing this widely
+  to non-technical people who'd otherwise bail at the warning screen.
+- One bot token per running app instance — if multiple people want to run their own
+  copy simultaneously, each needs their own bot application/token.
+- This hasn't been run end-to-end in this environment (no GUI/display or package
+  registry access here), so test the GitHub Actions build before relying on it.
+
+## Notes & troubleshooting
+
+- **Latency**: expect a small (usually <1s) delay — normal for any audio pipeline like this.
+- **No sound in Discord but FFmpeg looks fine**: double check `AUDIO_DEVICE` matches
+  the *exact* index/name from the `-list_devices` output — these can shift after macOS
+  updates or driver reinstalls.
+- **Quality**: Discord voice is Opus-encoded and optimized for speech, so music will
+  sound noticeably compressed compared to the source — this is a Discord voice-channel
+  limitation, not something FFmpeg settings can fix.
+- **Only one platform at a time**: the bot only uses one FFmpeg capture path (mac or
+  windows) based on the `PLATFORM` env var — if you run it on both machines, keep
+  separate `.env` files.
