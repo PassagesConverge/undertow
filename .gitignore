@@ -1,0 +1,22 @@
+# Secrets / local config
+.env
+*.token
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# PyInstaller build output
+build/
+dist/
+*.spec
+
+# Downloaded ffmpeg binaries (fetched fresh by CI, or by you locally)
+resources/ffmpeg-mac
+resources/ffmpeg-win.exe
+
+# OS cruft
+.DS_Store
+Thumbs.db

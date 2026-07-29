@@ -1,0 +1,79 @@
+name: Build desktop app
+
+on:
+  workflow_dispatch:      # lets you trigger a build manually from the Actions tab
+  push:
+    tags:
+      - "v*"              # also builds automatically when you push a tag like v1.0.0
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Download static ffmpeg (mac)
+        run: |
+          curl -L -o ffmpeg.zip https://evermeet.cx/ffmpeg/getrelease/zip
+          unzip ffmpeg.zip -d resources
+          mv resources/ffmpeg resources/ffmpeg-mac
+          chmod +x resources/ffmpeg-mac
+
+      - name: Build .app with PyInstaller
+        run: |
+          pyinstaller --windowed --name "Lanesong" \
+            --icon "resources/icon.icns" \
+            --add-binary "resources/ffmpeg-mac:resources" \
+            --add-data "resources/icon.png:resources" \
+            gui_app.py
+
+      - name: Zip the .app for upload
+        run: |
+          cd dist
+          zip -r Lanesong-mac.zip Lanesong.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lanesong-mac
+          path: dist/Lanesong-mac.zip
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Download static ffmpeg (windows)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_extracted
+          $exe = Get-ChildItem -Path ffmpeg_extracted -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path resources
+          Copy-Item $exe.FullName resources/ffmpeg-win.exe
+
+      - name: Build .exe with PyInstaller
+        run: |
+          pyinstaller --windowed --onefile --name "Lanesong" `
+            --icon "resources/icon.ico" `
+            --add-binary "resources/ffmpeg-win.exe;resources" `
+            --add-data "resources/icon.png;resources" `
+            gui_app.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lanesong-windows
+          path: dist/Lanesong.exe
