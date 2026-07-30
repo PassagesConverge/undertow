@@ -21,6 +21,36 @@ func writeError(_ code: String) {
     }
 }
 
+// Common macOS apps that are Dock/Cmd-Tab visible (and so pass the .regular
+// activation-policy filter below) but are never realistic audio sources. There's no
+// ScreenCaptureKit/AppKit signal for "is this app currently making sound", so this is
+// a hand-maintained denylist rather than something derived from API metadata.
+let nonAudioBundleIdDenylist: Set<String> = [
+    "com.apple.finder",
+    "com.apple.systempreferences",
+    "com.apple.ActivityMonitor",
+    "com.apple.Terminal",
+    "com.googlecode.iterm2",
+    "com.apple.dt.Xcode",
+    "com.apple.TextEdit",
+    "com.apple.calculator",
+    "com.apple.Console",
+    "com.apple.keychainaccess",
+    "com.apple.AppStore",
+    "com.apple.SystemProfiler",
+    "com.apple.FontBook",
+    "com.apple.Automator",
+    "com.apple.ScriptEditor2",
+    "com.apple.DiskUtility",
+    "com.apple.print.PrintCenter",
+    "com.apple.ColorSyncUtility",
+    "com.apple.DigitalColorMeter",
+    "com.apple.archiveutility",
+    "com.apple.dt.Instruments",
+    "com.apple.Stickies",
+    "com.apple.Preview",
+]
+
 func listApps() async {
     do {
         let content = try await SCShareableContent.current
@@ -35,6 +65,7 @@ func listApps() async {
         let apps = content.applications.filter {
             !$0.bundleIdentifier.isEmpty && !$0.applicationName.isEmpty
                 && regularBundleIds.contains($0.bundleIdentifier)
+                && !nonAudioBundleIdDenylist.contains($0.bundleIdentifier)
         }
         let payload: [String: Any] = [
             "apps": apps.map {
@@ -58,44 +89,54 @@ final class AudioOutput: NSObject, SCStreamOutput {
         else { return }
         guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
 
-        var length = 0
-        var dataPointer: UnsafeMutablePointer<Int8>?
-        let status = CMBlockBufferGetDataPointer(
-            blockBuffer, atOffset: 0, lengthAtOffsetOut: nil,
-            totalLengthOut: &length, dataPointerOut: &dataPointer
-        )
-        guard status == kCMBlockBufferNoErr, let pointer = dataPointer else { return }
+        let length = CMBlockBufferGetDataLength(blockBuffer)
+        guard length > 0 else { return }
+
+        // CMBlockBufferGetDataPointer only guarantees a pointer to the first contiguous
+        // segment of the block buffer, not the whole thing. ScreenCaptureKit's audio
+        // buffers aren't always backed by a single memory block (e.g. when the underlying
+        // ring buffer wraps mid-callback), so reading the full `length` from that pointer
+        // could walk past the first segment into unrelated heap memory -- heard as an
+        // intermittent buzz spliced into the stream. CMBlockBufferCopyDataBytes flattens
+        // the buffer correctly regardless of how many segments it's actually made of.
+        var raw = [UInt8](repeating: 0, count: length)
+        let copyStatus = raw.withUnsafeMutableBytes { dest in
+            CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: length, destination: dest.baseAddress!)
+        }
+        guard copyStatus == kCMBlockBufferNoErr else { return }
 
         let channelCount = Int(asbd.mChannelsPerFrame)
         let nonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
 
         guard nonInterleaved, channelCount > 1 else {
             // Already interleaved (or mono, where interleaving is a no-op): pass through.
-            FileHandle.standardOutput.write(Data(bytes: pointer, count: length))
+            FileHandle.standardOutput.write(Data(raw))
             return
         }
 
         // ScreenCaptureKit delivers planar audio here (confirmed via ASBD: the
         // format's non-interleaved flag is set, and mBytesPerFrame describes a
-        // single channel, not all channels combined). The CMBlockBuffer is one
-        // contiguous region holding each channel's samples back-to-back (all of
-        // channel 0, then all of channel 1, ...) rather than interleaved LRLR...
-        // ffmpeg's raw f32le demuxer only understands interleaved samples, so
-        // this has to be de-planarized here before writing to stdout.
-        let floatsTotal = length / MemoryLayout<Float32>.size
-        let framesPerChannel = floatsTotal / channelCount
-        let floatPointer = pointer.withMemoryRebound(to: Float32.self, capacity: floatsTotal) { $0 }
+        // single channel, not all channels combined). The flattened buffer holds
+        // each channel's samples back-to-back (all of channel 0, then all of
+        // channel 1, ...) rather than interleaved LRLR... ffmpeg's raw f32le
+        // demuxer only understands interleaved samples, so this has to be
+        // de-planarized here before writing to stdout.
+        raw.withUnsafeBytes { rawBuf in
+            let floatPointer = rawBuf.bindMemory(to: Float32.self)
+            let floatsTotal = floatPointer.count
+            let framesPerChannel = floatsTotal / channelCount
 
-        var interleaved = [Float32](repeating: 0, count: framesPerChannel * channelCount)
-        for channel in 0..<channelCount {
-            let channelStart = channel * framesPerChannel
-            for frame in 0..<framesPerChannel {
-                interleaved[frame * channelCount + channel] = floatPointer[channelStart + frame]
+            var interleaved = [Float32](repeating: 0, count: framesPerChannel * channelCount)
+            for channel in 0..<channelCount {
+                let channelStart = channel * framesPerChannel
+                for frame in 0..<framesPerChannel {
+                    interleaved[frame * channelCount + channel] = floatPointer[channelStart + frame]
+                }
             }
-        }
 
-        interleaved.withUnsafeBufferPointer { buf in
-            FileHandle.standardOutput.write(Data(buffer: buf))
+            interleaved.withUnsafeBufferPointer { buf in
+                FileHandle.standardOutput.write(Data(buffer: buf))
+            }
         }
     }
 }

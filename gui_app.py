@@ -23,71 +23,63 @@ PLATFORM = "mac" if sys.platform == "darwin" else "windows"
 CONFIG_DIR = Path.home() / ".lanesong"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
-
-INSTRUCTIONS_TEXT = """\
-PART 1 — Create your Discord bot (one-time, ~2 minutes)
-
-1. Go to discord.com/developers/applications in your browser and log in.
-2. Click "New Application", give it any name (e.g. "My Audio Bot"), and create it.
-3. In the left sidebar, click "Bot".
-4. Click "Reset Token", then copy the token that appears.
-   Keep this secret — anyone with it can control your bot. Paste it into the
-   "Bot Token" field in Lanesong (Part 4 below).
-5. No privileged intents need to be turned on for this app — you can leave
-   the toggles on the Bot page as they are.
-6. In the left sidebar, click "OAuth2", then "URL Generator".
-7. Under "Scopes", check "bot".
-8. Under "Bot Permissions", check: Connect, Speak, View Channels.
-9. Copy the generated URL at the bottom, open it in your browser, choose the
-   server you want the bot to join, and click "Authorize".
+# Discord voice channel bitrate ceilings: 64 is a new channel's default, 96 is the max
+# for a non-boosted server, and 128/256/384 are the maxes unlocked by boost levels 1-3.
+DISCORD_BITRATES = ["64", "96", "128", "256", "384"]
 
 
-PART 2 — Install the virtual audio driver (one-time)
+# Each page is (tab title, body). Body is a small markup:
+#   "## heading"     -> bold sub-heading
+#   "1. text"        -> numbered step (wraps with a hanging indent)
+#   "- text"         -> bullet point (wraps with a hanging indent)
+#   "" (blank line)  -> paragraph spacing
+#   **bold**         -> inline bold
+#   `code`           -> inline monospace, used for things to type/click
+INSTRUCTIONS_PAGES = [
+    ("1. Discord Bot", """\
+1. Go to `discord.com/developers/applications` in your browser and log in.
+2. Click **New Application**, give it any name (e.g. "My Audio Bot"), and create it.
+3. In the left sidebar, click **Bot**.
+4. Click **Reset Token**, then copy the token that appears. **Keep this secret** — anyone with it can control your bot. Paste it into the **Bot Token** field in Lanesong (page 4, "Use Lanesong").
+5. No privileged intents need to be turned on for this app — you can leave the toggles on the Bot page as they are.
+6. In the left sidebar, click **OAuth2**, then **URL Generator**.
+7. Under **Scopes**, check **bot**.
+8. Under **Bot Permissions**, check: Connect, Speak, View Channels.
+9. Copy the generated URL at the bottom, open it in your browser, choose the server you want the bot to join, and click **Authorize**.
+"""),
+    ("2. Audio Driver", """\
+This lets your computer route a program's audio into this app instead of your speakers. It's a one-time setup.
 
-This lets your computer route a program's audio into this app instead of
-your speakers.
+## macOS — BlackHole
+1. Download BlackHole 2ch from `existential.audio/blackhole`.
+2. Run the installer package.
+3. Open **Audio MIDI Setup** (search for it with Spotlight).
+4. Click the **+** button (bottom left) → **Create Multi-Output Device**.
+5. Check both your normal speakers/headphones AND **BlackHole 2ch**. This lets you keep hearing the audio yourself while it's also sent to the bot.
 
-macOS — BlackHole:
-  1. Download BlackHole 2ch from: existential.audio/blackhole
-  2. Run the installer package.
-  3. Open "Audio MIDI Setup" (search for it with Spotlight).
-  4. Click the "+" button (bottom left) -> "Create Multi-Output Device".
-  5. Check both your normal speakers/headphones AND "BlackHole 2ch".
-     This lets you keep hearing the audio yourself while it's also sent
-     to the bot.
+## Windows — VB-Cable
+1. Download VB-Cable from `vb-audio.com/Cable`.
+2. Run the installer.
+3. No further one-time setup needed — you'll pick it as an output on the next page.
+"""),
+    ("3. Route Audio", """\
+1. Open Windows Sound settings or macOS Sound settings (or the app's own audio output setting, e.g. Spotify, a game, a media player).
 
-Windows — VB-Cable:
-  1. Download VB-Cable from: vb-audio.com/Cable
-  2. Run the installer.
-  3. No further one-time setup needed — you'll pick it as an output in
-     Part 3 below.
+## macOS
+Set that output to the **Multi-Output Device** you made on the previous page (or **BlackHole 2ch** directly if you don't need to hear it yourself).
 
-
-PART 3 — Route the audio you want to stream
-
-1. Open Windows Sound settings or macOS Sound settings (or the app's own
-   audio output setting, e.g. Spotify, a game, a media player).
-2. Set that output to:
-   - macOS: the "Multi-Output Device" you made in Part 2 (or "BlackHole 2ch"
-     directly if you don't need to hear it yourself)
-   - Windows: "CABLE Input (VB-Audio Virtual Cable)"
-
-
-PART 4 — Use Lanesong
-
-1. Paste your bot token into the "Bot Token" field and click "Connect".
-2. Pick your Server and Channel from the dropdowns, then click "Join Channel".
-3. Pick your audio source from the dropdown (click "Refresh" if you don't
-   see it yet). This lists both virtual devices (e.g. "Device: BlackHole
-   2ch" or "Device: CABLE Output") and, on macOS, running apps you can
-   capture directly (e.g. "App: Spotify") — no virtual device needed for
-   those. The first time you pick an app, macOS will ask you to grant
-   Screen Recording permission (this is how it gates per-app audio
-   capture); approve it, then try again.
-4. Click "Start Streaming". Click "Stop" or "Leave Channel" when you're done.
+## Windows
+Set that output to **CABLE Input (VB-Audio Virtual Cable)**.
+"""),
+    ("4. Use Lanesong", """\
+1. Paste your bot token into the **Bot Token** field and click **Connect**.
+2. Pick your **Server** and **Channel** from the dropdowns, then click **Join Channel**.
+3. Pick your audio source from the dropdown (click **Refresh** if you don't see it yet). This lists both virtual devices (e.g. "Device: BlackHole 2ch" or "Device: CABLE Output") and, on macOS, running apps you can capture directly (e.g. "App: Spotify") — no virtual device needed for those. The first time you pick an app, macOS will ask you to grant Screen Recording permission (this is how it gates per-app audio capture); approve it, then try again.
+4. Click **Start Streaming**. Click **Stop** or **Leave Channel** when you're done.
 
 Your bot token and settings are remembered automatically for next time.
-"""
+"""),
+]
 
 
 # --------------------------------------------------------------------------
@@ -347,7 +339,21 @@ class BotController:
                 self.log("Already streaming.")
                 return
 
-            opus_flags = f"-vn -application {application} -vbr on -compression_level 10"
+            # Hot, brickwall-limited masters (common in bass-heavy genres) can have true-peak
+            # levels that exceed 0 dBFS even though individual samples don't. Re-encoding
+            # that through Opus reconstructs those inter-sample peaks and clips them, which
+            # is heard as a buzz/fuzz concentrated in the bass. A lookahead limiter with a
+            # little headroom below full scale prevents that without touching normal-level audio.
+            # release=200 (vs. the 5-50ms default) matters specifically for bass: a kick/sub
+            # note's period is often ~15-25ms, so a fast release ramps gain back up within a
+            # couple of cycles of the note, amplitude-modulating it at an audible rate -- heard
+            # as a buzz right after the hit. Recovering over ~200ms spans many cycles instead,
+            # so the gain change stays out of the audible band. asc smooths the gain-reduction
+            # envelope itself for the same reason.
+            opus_flags = (
+                f"-vn -af alimiter=limit=0.9:attack=5:release=200:asc=true:level=false "
+                f"-application {application} -vbr on -compression_level 10"
+            )
             ffmpeg_log = self._FFmpegLogSink(self.log)
             try:
                 if source_kind == "app":
@@ -425,40 +431,95 @@ class BotController:
 
     def shutdown(self):
         self._stop_audio_helper()
-        if self.client and self.loop:
-            asyncio.run_coroutine_threadsafe(self.client.close(), self.loop)
+        if not self.loop:
+            return
+
+        async def _shutdown():
+            if self.voice_client:
+                try:
+                    await self.voice_client.disconnect()
+                except Exception:
+                    pass
+                self.voice_client = None
+            if self.client:
+                await self.client.close()
+
+        future = asyncio.run_coroutine_threadsafe(_shutdown(), self.loop)
+        try:
+            future.result(timeout=5)
+        except Exception:
+            pass
 
 
 # --------------------------------------------------------------------------
 # Instructions window
 # --------------------------------------------------------------------------
+_INLINE_MARKUP_RE = re.compile(r"\*\*(.+?)\*\*|`(.+?)`")
+
+
+def _render_instructions_page(text: tk.Text, body: str):
+    """Renders the small markup described above INSTRUCTIONS_PAGES into a
+    read-only Text widget: headings, numbered/bulleted steps that wrap with a
+    hanging indent, and inline **bold**/`code` spans."""
+    text.tag_configure("heading", font=("Helvetica", 13, "bold"), spacing1=10, spacing3=6)
+    text.tag_configure("bold", font=("Helvetica", 12, "bold"))
+    text.tag_configure("mono", font=("Menlo", 11))
+    text.tag_configure("step", lmargin1=4, lmargin2=22, spacing3=8)
+    text.tag_configure("bullet", lmargin1=20, lmargin2=38, spacing3=4)
+    text.tag_configure("body", spacing3=8)
+
+    def insert_inline(line: str, line_tag: str):
+        pos = 0
+        for m in _INLINE_MARKUP_RE.finditer(line):
+            if m.start() > pos:
+                text.insert("end", line[pos:m.start()], (line_tag,))
+            if m.group(1) is not None:
+                text.insert("end", m.group(1), (line_tag, "bold"))
+            else:
+                text.insert("end", m.group(2), (line_tag, "mono"))
+            pos = m.end()
+        text.insert("end", line[pos:] + "\n", (line_tag,))
+
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("## "):
+            insert_inline(line[3:], "heading")
+        elif re.match(r"^\d+\.\s", line):
+            insert_inline(line, "step")
+        elif line.startswith("- "):
+            insert_inline("•  " + line[2:], "bullet")
+        else:
+            insert_inline(line, "body")
+
+
 class InstructionsWindow(tk.Toplevel):
     def __init__(self, parent, show_on_startup: bool, on_close_callback):
         super().__init__(parent)
         self.title("How to set up Lanesong")
-        self.geometry("620x600")
+        self.geometry("640x560")
+        self.minsize(520, 420)
         self.on_close_callback = on_close_callback
 
-        text_frame = ttk.Frame(self)
-        text_frame.pack(fill="both", expand=True, padx=10, pady=10)
+        notebook = ttk.Notebook(self)
+        notebook.pack(fill="both", expand=True, padx=10, pady=10)
 
-        scrollbar = ttk.Scrollbar(text_frame)
-        scrollbar.pack(side="right", fill="y")
+        for title, body in INSTRUCTIONS_PAGES:
+            page = ttk.Frame(notebook)
+            notebook.add(page, text=title)
 
-        text = tk.Text(
-            text_frame, wrap="word", yscrollcommand=scrollbar.set,
-            font=("Helvetica", 12), padx=8, pady=8,
-        )
-        text.insert("1.0", INSTRUCTIONS_TEXT)
-        text.config(state="disabled")
-        text.pack(side="left", fill="both", expand=True)
-        scrollbar.config(command=text.yview)
+            scrollbar = ttk.Scrollbar(page)
+            scrollbar.pack(side="right", fill="y")
 
-        # Bold the section headers (lines starting with "PART")
-        text.tag_configure("heading", font=("Helvetica", 13, "bold"))
-        for i, line in enumerate(INSTRUCTIONS_TEXT.splitlines(), start=1):
-            if line.startswith("PART"):
-                text.tag_add("heading", f"{i}.0", f"{i}.end")
+            text = tk.Text(
+                page, wrap="word", yscrollcommand=scrollbar.set,
+                font=("Helvetica", 12), padx=10, pady=10, borderwidth=0,
+            )
+            _render_instructions_page(text, body)
+            text.config(state="disabled")
+            text.pack(side="left", fill="both", expand=True)
+            scrollbar.config(command=text.yview)
 
         bottom = ttk.Frame(self)
         bottom.pack(fill="x", padx=10, pady=(0, 10))
@@ -475,6 +536,63 @@ class InstructionsWindow(tk.Toplevel):
         self.on_close_callback(self.show_var.get())
 
 
+def source_key(kind: str, value: str) -> str:
+    return f"{kind}|{value}"
+
+
+# --------------------------------------------------------------------------
+# Settings window: lets the user hide sources they never want to see in the
+# Audio Source dropdown (e.g. Finder, Terminal, a device they never use).
+# --------------------------------------------------------------------------
+class SettingsWindow(tk.Toplevel):
+    def __init__(self, parent, entries, hidden_keys: set, on_change):
+        super().__init__(parent)
+        self.title("Source list settings")
+        self.geometry("420x480")
+        self.on_change = on_change
+
+        ttk.Label(
+            self,
+            text="Uncheck any source you don't want to see in the\nAudio Source dropdown.",
+            justify="left",
+        ).pack(anchor="w", padx=10, pady=(10, 4))
+
+        container = ttk.Frame(self)
+        container.pack(fill="both", expand=True, padx=10, pady=4)
+
+        canvas = tk.Canvas(container, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(container, orient="vertical", command=canvas.yview)
+        list_frame = ttk.Frame(canvas)
+
+        list_frame.bind(
+            "<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all"))
+        )
+        canvas.create_window((0, 0), window=list_frame, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        self.vars = {}
+        if not entries:
+            ttk.Label(
+                list_frame, text="No sources found. Click Refresh on the main window first."
+            ).pack(anchor="w", padx=4, pady=4)
+        for kind, value, label in entries:
+            key = source_key(kind, value)
+            var = tk.BooleanVar(value=key not in hidden_keys)
+            self.vars[key] = var
+            ttk.Checkbutton(list_frame, text=label, variable=var).pack(anchor="w", padx=4, pady=2)
+
+        bottom = ttk.Frame(self)
+        bottom.pack(fill="x", padx=10, pady=(0, 10))
+        ttk.Button(bottom, text="Done", command=self._on_done).pack(side="right")
+
+    def _on_done(self):
+        hidden = {key for key, var in self.vars.items() if not var.get()}
+        self.on_change(hidden)
+        self.destroy()
+
+
 # --------------------------------------------------------------------------
 # GUI
 # --------------------------------------------------------------------------
@@ -485,7 +603,7 @@ class App(tk.Tk):
         self._set_window_icon()
         self.geometry("700x560")
         self.minsize(620, 560)
-        self.resizable(True, False)
+        self.resizable(True, True)
 
         self.log_queue = queue.Queue()
         self.state_queue = queue.Queue()
@@ -497,6 +615,9 @@ class App(tk.Tk):
         self.guild_map = {}   # name -> guild object
         self.channel_map = {}  # name -> channel object
         self.source_map = {}   # combobox label -> ("device", value) | ("app", bundle_id)
+        self._last_devices = []  # cache for the Settings window: [(value, name), ...]
+        self._last_apps = []     # cache for the Settings window: [(bundle_id, name), ...]
+        self.hidden_sources = set(self.config_data.get("hidden_sources", []))
         self._button_layout_mode = None
         self._permission_prompt_shown = False
 
@@ -507,6 +628,9 @@ class App(tk.Tk):
 
         if self.config_data.get("show_instructions_on_startup", True):
             self.after(300, self._show_instructions)
+
+        if self.config_data.get("token", "").strip():
+            self.after(200, self._on_connect)
 
     def _set_window_icon(self):
         icon_path = resource_path(os.path.join("resources", "icon.png"))
@@ -521,6 +645,7 @@ class App(tk.Tk):
         top_bar = ttk.Frame(self)
         top_bar.pack(fill="x", padx=10, pady=(10, 0))
         ttk.Button(top_bar, text="📖 Instructions", command=self._show_instructions).pack(side="right")
+        ttk.Button(top_bar, text="⚙ Settings", command=self._show_settings).pack(side="right", padx=(0, 6))
 
         token_frame = ttk.LabelFrame(self, text="1. Bot Token")
         token_frame.pack(fill="x", **pad)
@@ -547,7 +672,9 @@ class App(tk.Tk):
         self.channel_combo.grid(row=1, column=1, padx=8, pady=4)
 
         self.join_btn = ttk.Button(channel_frame, text="Join Channel", command=self._on_join, state="disabled")
-        self.join_btn.grid(row=2, column=0, columnspan=2, pady=6)
+        self.join_btn.grid(row=2, column=0, pady=6, padx=(8, 4), sticky="e")
+        self.leave_btn = ttk.Button(channel_frame, text="Leave Channel", command=self._on_leave, state="disabled")
+        self.leave_btn.grid(row=2, column=1, pady=6, padx=(4, 8), sticky="w")
 
         audio_frame = ttk.LabelFrame(self, text="3. Audio Source")
         audio_frame.pack(fill="x", **pad)
@@ -557,10 +684,13 @@ class App(tk.Tk):
         ttk.Button(audio_frame, text="Refresh", command=self._refresh_sources).grid(row=0, column=2, padx=6)
 
         ttk.Label(audio_frame, text="Bitrate (kbps):").grid(row=1, column=0, sticky="w", padx=8, pady=4)
-        self.bitrate_var = tk.StringVar(value=str(self.config_data.get("bitrate", 128)))
-        ttk.Spinbox(audio_frame, from_=16, to=510, textvariable=self.bitrate_var, width=8).grid(
-            row=1, column=1, sticky="w", padx=8, pady=4
-        )
+        saved_bitrate = str(self.config_data.get("bitrate", 128))
+        bitrate_values = DISCORD_BITRATES if saved_bitrate in DISCORD_BITRATES else DISCORD_BITRATES + [saved_bitrate]
+        self.bitrate_var = tk.StringVar(value=saved_bitrate)
+        ttk.Combobox(
+            audio_frame, textvariable=self.bitrate_var,
+            values=bitrate_values, state="readonly", width=8,
+        ).grid(row=1, column=1, sticky="w", padx=8, pady=4)
 
         ttk.Label(audio_frame, text="Mode:").grid(row=2, column=0, sticky="w", padx=8, pady=4)
         self.application_var = tk.StringVar(value=self.config_data.get("application", "audio"))
@@ -573,7 +703,6 @@ class App(tk.Tk):
         self.btn_frame.pack(fill="x", **pad)
         self.stream_btn = ttk.Button(self.btn_frame, text="▶ Start Streaming", command=self._on_stream, state="disabled")
         self.stop_btn = ttk.Button(self.btn_frame, text="■ Stop", command=self._on_stop, state="disabled")
-        self.leave_btn = ttk.Button(self.btn_frame, text="Leave Channel", command=self._on_leave, state="disabled")
         self._layout_action_buttons(self.winfo_width())
 
         log_frame = ttk.LabelFrame(self, text="Status")
@@ -588,17 +717,15 @@ class App(tk.Tk):
         if mode == self._button_layout_mode:
             return
 
-        for btn in (self.stream_btn, self.stop_btn, self.leave_btn):
+        for btn in (self.stream_btn, self.stop_btn):
             btn.pack_forget()
 
         if mode == "row":
             self.stream_btn.pack(side="left", padx=6)
             self.stop_btn.pack(side="left", padx=6)
-            self.leave_btn.pack(side="left", padx=6)
         else:
             self.stream_btn.pack(fill="x", padx=6, pady=(0, 4))
             self.stop_btn.pack(fill="x", padx=6, pady=(0, 4))
-            self.leave_btn.pack(fill="x", padx=6)
 
         self._button_layout_mode = mode
 
@@ -618,6 +745,17 @@ class App(tk.Tk):
 
         InstructionsWindow(self, show_on_startup, on_toggle)
 
+    def _show_settings(self):
+        entries = [("device", value, f"Device: {name}") for value, name in self._last_devices]
+        entries += [("app", bundle_id, f"App: {name}") for bundle_id, name in self._last_apps]
+        SettingsWindow(self, entries, self.hidden_sources, self._on_hidden_sources_changed)
+
+    def _on_hidden_sources_changed(self, hidden_keys: set):
+        self.hidden_sources = hidden_keys
+        self.config_data["hidden_sources"] = sorted(hidden_keys)
+        save_config(self.config_data)
+        self._refresh_sources()
+
     # -- Actions ----------------------------------------------------------
     def _append_log(self, msg: str):
         self.log_text.config(state="normal")
@@ -626,21 +764,40 @@ class App(tk.Tk):
         self.log_text.config(state="disabled")
 
     def _refresh_sources(self):
+        # list_audio_devices()/list_running_apps() shell out to ffmpeg and the
+        # audio helper and can take several seconds. Doing that on the main
+        # thread would freeze the whole GUI (including the Stop button) for
+        # the duration, which is especially bad right after closing the
+        # Settings window while a stream is already running. Run the scan on
+        # a background thread and apply the results back on the main thread.
+        self._append_log("Scanning audio sources…")
+        threading.Thread(target=self._fetch_sources, daemon=True).start()
+
+    def _fetch_sources(self):
+        devices = list_audio_devices(self.ffmpeg_path)
+        apps, permission_denied = list_running_apps(self.audio_helper_path)
+        self.after(0, self._apply_sources, devices, apps, permission_denied)
+
+    def _apply_sources(self, devices, apps, permission_denied):
         self.source_map = {}
         labels = []
 
-        devices = list_audio_devices(self.ffmpeg_path)
         for value, name in devices:
+            if source_key("device", value) in self.hidden_sources:
+                continue
             label = f"Device: {name}"
             self.source_map[label] = ("device", value)
             labels.append(label)
 
-        apps, permission_denied = list_running_apps(self.audio_helper_path)
         for bundle_id, name in apps:
+            if source_key("app", bundle_id) in self.hidden_sources:
+                continue
             label = f"App: {name}"
             self.source_map[label] = ("app", bundle_id)
             labels.append(label)
 
+        self._last_devices = devices
+        self._last_apps = apps
         self.source_combo["values"] = labels
 
         saved_kind = self.config_data.get("source_kind")
