@@ -1,0 +1,175 @@
+// Lanesong per-app audio capture helper.
+//
+// Usage:
+//   AudioCapture list                 -> prints {"apps":[{"bundleId","name","pid"}, ...]} to stdout
+//   AudioCapture capture <bundleId>   -> streams raw f32le/48000/stereo PCM for that app to stdout
+//                                        until killed (SIGTERM/SIGINT).
+//
+// Requires macOS 13+ and the Screen Recording permission (TCC) — ScreenCaptureKit gates
+// per-app audio capture under the same permission as screen capture.
+
+import Foundation
+import ScreenCaptureKit
+import CoreMedia
+import AppKit
+
+func writeError(_ code: String) {
+    let payload: [String: Any] = ["error": code]
+    if let data = try? JSONSerialization.data(withJSONObject: payload) {
+        FileHandle.standardError.write(data)
+        FileHandle.standardError.write("\n".data(using: .utf8)!)
+    }
+}
+
+func listApps() async {
+    do {
+        let content = try await SCShareableContent.current
+        // SCShareableContent.applications includes every process with any window surface,
+        // which is mostly background agents/XPC helpers a user would never pick. Restrict
+        // to "regular" apps (Dock/Cmd-Tab visible) via NSWorkspace's activation policy.
+        let regularBundleIds = Set(
+            NSWorkspace.shared.runningApplications
+                .filter { $0.activationPolicy == .regular }
+                .compactMap { $0.bundleIdentifier }
+        )
+        let apps = content.applications.filter {
+            !$0.bundleIdentifier.isEmpty && !$0.applicationName.isEmpty
+                && regularBundleIds.contains($0.bundleIdentifier)
+        }
+        let payload: [String: Any] = [
+            "apps": apps.map {
+                ["bundleId": $0.bundleIdentifier, "name": $0.applicationName, "pid": $0.processID]
+            }
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        FileHandle.standardOutput.write(data)
+        FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+    } catch {
+        writeError("screen_recording_permission_required")
+        exit(1)
+    }
+}
+
+final class AudioOutput: NSObject, SCStreamOutput {
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .audio, sampleBuffer.isValid else { return }
+        guard let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)?.pointee
+        else { return }
+        guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+
+        var length = 0
+        var dataPointer: UnsafeMutablePointer<Int8>?
+        let status = CMBlockBufferGetDataPointer(
+            blockBuffer, atOffset: 0, lengthAtOffsetOut: nil,
+            totalLengthOut: &length, dataPointerOut: &dataPointer
+        )
+        guard status == kCMBlockBufferNoErr, let pointer = dataPointer else { return }
+
+        let channelCount = Int(asbd.mChannelsPerFrame)
+        let nonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+
+        guard nonInterleaved, channelCount > 1 else {
+            // Already interleaved (or mono, where interleaving is a no-op): pass through.
+            FileHandle.standardOutput.write(Data(bytes: pointer, count: length))
+            return
+        }
+
+        // ScreenCaptureKit delivers planar audio here (confirmed via ASBD: the
+        // format's non-interleaved flag is set, and mBytesPerFrame describes a
+        // single channel, not all channels combined). The CMBlockBuffer is one
+        // contiguous region holding each channel's samples back-to-back (all of
+        // channel 0, then all of channel 1, ...) rather than interleaved LRLR...
+        // ffmpeg's raw f32le demuxer only understands interleaved samples, so
+        // this has to be de-planarized here before writing to stdout.
+        let floatsTotal = length / MemoryLayout<Float32>.size
+        let framesPerChannel = floatsTotal / channelCount
+        let floatPointer = pointer.withMemoryRebound(to: Float32.self, capacity: floatsTotal) { $0 }
+
+        var interleaved = [Float32](repeating: 0, count: framesPerChannel * channelCount)
+        for channel in 0..<channelCount {
+            let channelStart = channel * framesPerChannel
+            for frame in 0..<framesPerChannel {
+                interleaved[frame * channelCount + channel] = floatPointer[channelStart + frame]
+            }
+        }
+
+        interleaved.withUnsafeBufferPointer { buf in
+            FileHandle.standardOutput.write(Data(buffer: buf))
+        }
+    }
+}
+
+final class StreamStopper: NSObject, SCStreamDelegate {
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        writeError("stream_stopped: \(error.localizedDescription)")
+        exit(1)
+    }
+}
+
+func capture(bundleId: String) async {
+    do {
+        let content = try await SCShareableContent.current
+        guard let app = content.applications.first(where: { $0.bundleIdentifier == bundleId }) else {
+            writeError("app_not_found")
+            exit(1)
+        }
+        guard let display = content.displays.first else {
+            writeError("no_display")
+            exit(1)
+        }
+
+        let filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+
+        let config = SCStreamConfiguration()
+        config.capturesAudio = true
+        config.excludesCurrentProcessAudio = true
+        config.sampleRate = 48000
+        config.channelCount = 2
+        // Minimize the video side-capture SCStream still does internally even though we
+        // only consume the .audio output.
+        config.width = 2
+        config.height = 2
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+        config.showsCursor = false
+
+        let output = AudioOutput()
+        let delegate = StreamStopper()
+        let stream = SCStream(filter: filter, configuration: config, delegate: delegate)
+        try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: DispatchQueue(label: "lanesong.audio.output"))
+        try await stream.startCapture()
+
+        // Run until killed (Python terminates this process on Stop/Leave/quit).
+        while true {
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    } catch {
+        writeError("screen_recording_permission_required")
+        exit(1)
+    }
+}
+
+@main
+struct AudioCapture {
+    static func main() async {
+        let args = CommandLine.arguments
+        guard args.count >= 2 else {
+            FileHandle.standardError.write("Usage: AudioCapture list | capture <bundleId>\n".data(using: .utf8)!)
+            exit(1)
+        }
+
+        switch args[1] {
+        case "list":
+            await listApps()
+        case "capture":
+            guard args.count >= 3 else {
+                writeError("missing_bundle_id")
+                exit(1)
+            }
+            await capture(bundleId: args[2])
+        default:
+            writeError("unknown_command")
+            exit(1)
+        }
+    }
+}

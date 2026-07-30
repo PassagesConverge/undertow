@@ -77,9 +77,13 @@ PART 4 — Use Lanesong
 
 1. Paste your bot token into the "Bot Token" field and click "Connect".
 2. Pick your Server and Channel from the dropdowns, then click "Join Channel".
-3. Pick your audio device from the dropdown (click "Refresh" if you don't
-   see it yet — it should show something like "BlackHole 2ch" or
-   "CABLE Output").
+3. Pick your audio source from the dropdown (click "Refresh" if you don't
+   see it yet). This lists both virtual devices (e.g. "Device: BlackHole
+   2ch" or "Device: CABLE Output") and, on macOS, running apps you can
+   capture directly (e.g. "App: Spotify") — no virtual device needed for
+   those. The first time you pick an app, macOS will ask you to grant
+   Screen Recording permission (this is how it gates per-app audio
+   capture); approve it, then try again.
 4. Click "Start Streaming". Click "Stop" or "Leave Channel" when you're done.
 
 Your bot token and settings are remembered automatically for next time.
@@ -100,6 +104,14 @@ def get_ffmpeg_path() -> str:
     if os.path.exists(bundled):
         return bundled
     return "ffmpeg"  # dev fallback: whatever's on PATH
+
+
+def get_audio_helper_path() -> str | None:
+    """Path to the per-app audio capture helper. macOS only for now."""
+    if PLATFORM != "mac":
+        return None
+    bundled = resource_path(os.path.join("resources", "lanesong-audio-helper"))
+    return bundled if os.path.exists(bundled) else None
 
 
 # --------------------------------------------------------------------------
@@ -164,6 +176,37 @@ def list_audio_devices(ffmpeg_path: str):
 
 
 # --------------------------------------------------------------------------
+# Per-app audio source discovery via the native ScreenCaptureKit helper (mac)
+# --------------------------------------------------------------------------
+SCREEN_RECORDING_SETTINGS_URL = (
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+)
+
+
+def list_running_apps(helper_path: str | None):
+    """Returns (apps, permission_denied). apps is [(bundle_id, name), ...]."""
+    if not helper_path:
+        return [], False
+    try:
+        result = subprocess.run(
+            [helper_path, "list"], capture_output=True, text=True, timeout=10,
+        )
+        if result.returncode != 0:
+            try:
+                err = json.loads(result.stderr)
+            except json.JSONDecodeError:
+                err = {}
+            return [], err.get("error") == "screen_recording_permission_required"
+        data = json.loads(result.stdout)
+        apps = [(a["bundleId"], a["name"]) for a in data.get("apps", [])]
+        apps.sort(key=lambda a: a[1].lower())
+        return apps, False
+    except Exception as e:
+        print(f"App listing failed: {e}")
+        return [], False
+
+
+# --------------------------------------------------------------------------
 # Bot controller: runs discord.py's asyncio loop on a background thread and
 # exposes plain thread-safe methods the Tkinter main thread can call directly.
 # --------------------------------------------------------------------------
@@ -175,6 +218,7 @@ class BotController:
         self.client = None
         self.voice_client = None
         self.thread = None
+        self.audio_helper_proc = None
 
     def log(self, msg: str):
         self.log_queue.put(msg)
@@ -228,7 +272,62 @@ class BotController:
 
         self._run_coro(_join())
 
-    def start_stream(self, device: str, bitrate: int, application: str, ffmpeg_path: str):
+    class _FFmpegLogSink:
+        """File-like object discord.py writes ffmpeg's raw stderr bytes into.
+
+        Without this, FFmpegOpusAudio's error messages are always
+        '<no stderr>' since discord.py only captures stderr if given a
+        non-fileno file-like object to pipe it into.
+        """
+        def __init__(self, log_fn):
+            self._log = log_fn
+            self._buffer = b""
+
+        def write(self, data: bytes):
+            self._buffer += data
+            while b"\n" in self._buffer:
+                line, self._buffer = self._buffer.split(b"\n", 1)
+                text = line.decode("utf-8", errors="replace").strip()
+                if text:
+                    self._log(f"[ffmpeg] {text}")
+
+    def _pump_helper_stderr(self, proc: subprocess.Popen):
+        try:
+            for line in proc.stderr:
+                text = line.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                try:
+                    err = json.loads(text).get("error")
+                except json.JSONDecodeError:
+                    err = None
+                if err == "screen_recording_permission_required":
+                    self.log(
+                        "Audio capture failed: Lanesong needs Screen Recording "
+                        "permission. Enable it in System Settings > Privacy & "
+                        "Security > Screen Recording, then try again."
+                    )
+                elif err:
+                    self.log(f"[audio helper] {err}")
+                else:
+                    self.log(f"[audio helper] {text}")
+        except Exception:
+            pass
+
+    def _stop_audio_helper(self):
+        proc = self.audio_helper_proc
+        self.audio_helper_proc = None
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    def start_stream(
+        self, source_kind: str, source_value: str, bitrate: int, application: str,
+        ffmpeg_path: str, helper_path: str | None = None,
+    ):
         async def _stream():
             if not self.voice_client or not self.voice_client.is_connected():
                 self.log("Not connected to a voice channel yet.")
@@ -238,27 +337,47 @@ class BotController:
                 return
 
             opus_flags = f"-vn -application {application} -vbr on -compression_level 10"
+            ffmpeg_log = self._FFmpegLogSink(self.log)
             try:
-                if PLATFORM == "mac":
+                if source_kind == "app":
+                    self.audio_helper_proc = subprocess.Popen(
+                        [helper_path, "capture", source_value],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    )
+                    threading.Thread(
+                        target=self._pump_helper_stderr,
+                        args=(self.audio_helper_proc,), daemon=True,
+                    ).start()
                     source = discord.FFmpegOpusAudio(
-                        source=device,
+                        source=self.audio_helper_proc.stdout,
+                        pipe=True,
                         bitrate=bitrate,
-                        codec="libopus",
+                        executable=ffmpeg_path,
+                        before_options="-f f32le -ar 48000 -ac 2",
+                        options=opus_flags,
+                        stderr=ffmpeg_log,
+                    )
+                elif PLATFORM == "mac":
+                    source = discord.FFmpegOpusAudio(
+                        source=source_value,
+                        bitrate=bitrate,
                         executable=ffmpeg_path,
                         before_options="-f avfoundation",
                         options=opus_flags,
+                        stderr=ffmpeg_log,
                     )
                 else:
                     source = discord.FFmpegOpusAudio(
-                        source=f"audio={device}",
+                        source=f"audio={source_value}",
                         bitrate=bitrate,
-                        codec="libopus",
                         executable=ffmpeg_path,
                         before_options="-f dshow",
                         options=opus_flags,
+                        stderr=ffmpeg_log,
                     )
             except Exception as e:
                 self.log(f"Failed to start FFmpeg source: {e}")
+                self._stop_audio_helper()
                 return
 
             def after_playing(error):
@@ -266,6 +385,7 @@ class BotController:
                     self.log(f"Stream stopped with error: {error}")
                 else:
                     self.log("Stream ended.")
+                self._stop_audio_helper()
 
             self.voice_client.play(source, after=after_playing)
             self.log("Streaming started.")
@@ -277,6 +397,7 @@ class BotController:
             if self.voice_client and self.voice_client.is_playing():
                 self.voice_client.stop()
                 self.log("Stopped streaming.")
+            self._stop_audio_helper()
 
         self._run_coro(_stop())
 
@@ -286,10 +407,12 @@ class BotController:
                 await self.voice_client.disconnect()
                 self.voice_client = None
                 self.log("Left the voice channel.")
+            self._stop_audio_helper()
 
         self._run_coro(_dc())
 
     def shutdown(self):
+        self._stop_audio_helper()
         if self.client and self.loop:
             asyncio.run_coroutine_threadsafe(self.client.close(), self.loop)
 
@@ -356,11 +479,14 @@ class App(tk.Tk):
         self.state_queue = queue.Queue()
         self.controller = BotController(self.log_queue, self.state_queue)
         self.ffmpeg_path = get_ffmpeg_path()
+        self.audio_helper_path = get_audio_helper_path()
         self.config_data = load_config()
 
         self.guild_map = {}   # name -> guild object
         self.channel_map = {}  # name -> channel object
+        self.source_map = {}   # combobox label -> ("device", value) | ("app", bundle_id)
         self._button_layout_mode = None
+        self._permission_prompt_shown = False
 
         self._build_ui()
         self.bind("<Configure>", self._on_window_resize)
@@ -413,10 +539,10 @@ class App(tk.Tk):
 
         audio_frame = ttk.LabelFrame(self, text="3. Audio Source")
         audio_frame.pack(fill="x", **pad)
-        ttk.Label(audio_frame, text="Device:").grid(row=0, column=0, sticky="w", padx=8, pady=4)
-        self.device_combo = ttk.Combobox(audio_frame, width=38)
-        self.device_combo.grid(row=0, column=1, padx=8, pady=4)
-        ttk.Button(audio_frame, text="Refresh", command=self._refresh_devices).grid(row=0, column=2, padx=6)
+        ttk.Label(audio_frame, text="Source:").grid(row=0, column=0, sticky="w", padx=8, pady=4)
+        self.source_combo = ttk.Combobox(audio_frame, state="readonly", width=38)
+        self.source_combo.grid(row=0, column=1, padx=8, pady=4)
+        ttk.Button(audio_frame, text="Refresh", command=self._refresh_sources).grid(row=0, column=2, padx=6)
 
         ttk.Label(audio_frame, text="Bitrate (kbps):").grid(row=1, column=0, sticky="w", padx=8, pady=4)
         self.bitrate_var = tk.StringVar(value=str(self.config_data.get("bitrate", 128)))
@@ -443,7 +569,7 @@ class App(tk.Tk):
         self.log_text = tk.Text(log_frame, height=12, state="disabled", wrap="word")
         self.log_text.pack(fill="both", expand=True, padx=6, pady=6)
 
-        self._refresh_devices()
+        self._refresh_sources()
 
     def _layout_action_buttons(self, width: int):
         mode = "stacked" if width < 680 else "row"
@@ -487,16 +613,50 @@ class App(tk.Tk):
         self.log_text.see("end")
         self.log_text.config(state="disabled")
 
-    def _refresh_devices(self):
+    def _refresh_sources(self):
+        self.source_map = {}
+        labels = []
+
         devices = list_audio_devices(self.ffmpeg_path)
-        labels = [f"{val}  —  {name}" for val, name in devices]
-        self.device_combo["values"] = labels
-        saved = self.config_data.get("device_label")
-        if saved and saved in labels:
-            self.device_combo.set(saved)
-        elif labels:
-            self.device_combo.current(0)
-        self._append_log(f"Found {len(devices)} audio device(s).")
+        for value, name in devices:
+            label = f"Device: {name}"
+            self.source_map[label] = ("device", value)
+            labels.append(label)
+
+        apps, permission_denied = list_running_apps(self.audio_helper_path)
+        for bundle_id, name in apps:
+            label = f"App: {name}"
+            self.source_map[label] = ("app", bundle_id)
+            labels.append(label)
+
+        self.source_combo["values"] = labels
+
+        saved_kind = self.config_data.get("source_kind")
+        saved_value = self.config_data.get("source_value")
+        restored = False
+        for label, (kind, value) in self.source_map.items():
+            if kind == saved_kind and value == saved_value:
+                self.source_combo.set(label)
+                restored = True
+                break
+        if not restored and labels:
+            self.source_combo.current(0)
+
+        self._append_log(f"Found {len(devices)} audio device(s), {len(apps)} running app(s).")
+
+        if permission_denied and not self._permission_prompt_shown:
+            self._permission_prompt_shown = True
+            self._prompt_screen_recording_permission()
+
+    def _prompt_screen_recording_permission(self):
+        if messagebox.askyesno(
+            "Screen Recording permission needed",
+            "To capture audio from a specific app, Lanesong needs Screen "
+            "Recording permission (macOS gates per-app audio capture behind "
+            "it, the same as screen capture).\n\n"
+            "Open System Settings > Privacy & Security > Screen Recording now?",
+        ):
+            subprocess.run(["open", SCREEN_RECORDING_SETTINGS_URL])
 
     def _on_connect(self):
         token = self.token_var.get().strip()
@@ -523,17 +683,20 @@ class App(tk.Tk):
             self.controller.join_channel(channel)
 
     def _on_stream(self):
-        raw = self.device_combo.get()
-        device = raw.split("  —  ")[0].strip() if "—" in raw else raw.strip()
-        if not device:
-            messagebox.showwarning("No device", "Pick an audio device first.")
+        descriptor = self.source_map.get(self.source_combo.get())
+        if not descriptor:
+            messagebox.showwarning("No source", "Pick an audio source first.")
             return
+        kind, value = descriptor
         try:
             bitrate = int(self.bitrate_var.get())
         except ValueError:
             bitrate = 128
         self._save_current_config()
-        self.controller.start_stream(device, bitrate, self.application_var.get(), self.ffmpeg_path)
+        self.controller.start_stream(
+            kind, value, bitrate, self.application_var.get(), self.ffmpeg_path,
+            helper_path=self.audio_helper_path,
+        )
 
     def _on_stop(self):
         self.controller.stop_stream()
@@ -542,11 +705,13 @@ class App(tk.Tk):
         self.controller.disconnect()
 
     def _save_current_config(self):
+        kind, value = self.source_map.get(self.source_combo.get(), (None, None))
         self.config_data.update({
             "token": self.token_var.get().strip(),
             "bitrate": self.bitrate_var.get(),
             "application": self.application_var.get(),
-            "device_label": self.device_combo.get(),
+            "source_kind": kind,
+            "source_value": value,
         })
         save_config(self.config_data)
 

@@ -26,12 +26,19 @@ jobs:
           mv resources/ffmpeg resources/ffmpeg-mac
           chmod +x resources/ffmpeg-mac
 
+      - name: Build per-app audio capture helper (Swift/ScreenCaptureKit)
+        run: native/mac/build.sh
+
       - name: Build .app with PyInstaller
         run: |
           pyinstaller --windowed --name "Lanesong" \
             --icon "resources/icon.icns" \
+            --osx-bundle-identifier "com.lanesong.app" \
             --add-binary "resources/ffmpeg-mac:resources" \
+            --add-binary "resources/lanesong-audio-helper:resources" \
             --add-data "resources/icon.png:resources" \
+            --collect-all nacl \
+            --hidden-import _cffi_backend \
             gui_app.py
 
       - name: Zip the .app for upload
@@ -71,6 +78,8 @@ jobs:
             --icon "resources/icon.ico" `
             --add-binary "resources/ffmpeg-win.exe;resources" `
             --add-data "resources/icon.png;resources" `
+            --collect-all nacl `
+            --hidden-import _cffi_backend `
             gui_app.py
 
       - uses: actions/upload-artifact@v4

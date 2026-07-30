@@ -66,13 +66,13 @@ async def stream(ctx):
     try:
         if PLATFORM == "mac":
             # avfoundation: no video (skip), audio device index/name after the colon.
-            # codec="libopus" forces FFmpeg to encode directly to Opus itself, rather than
-            # discord.py re-encoding PCM in Python -- this is what lets us control
-            # bitrate/application/VBR precisely.
+            # No codec= here: that param tells discord.py the *input* is already
+            # Opus-encoded and to stream-copy it, which our raw device capture isn't.
+            # Omitting it lets discord.py encode via libopus itself, controlled by
+            # bitrate/application/VBR below.
             source = discord.FFmpegOpusAudio(
                 source=AUDIO_DEVICE,
                 bitrate=OPUS_BITRATE,
-                codec="libopus",
                 before_options="-f avfoundation",
                 options=opus_flags,
             )
@@ -80,7 +80,6 @@ async def stream(ctx):
             source = discord.FFmpegOpusAudio(
                 source=f"audio={AUDIO_DEVICE}",
                 bitrate=OPUS_BITRATE,
-                codec="libopus",
                 before_options="-f dshow",
                 options=opus_flags,
             )
