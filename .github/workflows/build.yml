@@ -30,16 +30,10 @@ jobs:
         run: native/mac/build.sh
 
       - name: Build .app with PyInstaller
-        run: |
-          pyinstaller --windowed --name "Lanesong" \
-            --icon "resources/icon.icns" \
-            --osx-bundle-identifier "com.lanesong.app" \
-            --add-binary "resources/ffmpeg-mac:resources" \
-            --add-binary "resources/lanesong-audio-helper:resources" \
-            --add-data "resources/icon.png:resources" \
-            --collect-all nacl \
-            --hidden-import _cffi_backend \
-            gui_app.py
+        # Uses Lanesong.spec rather than duplicating its flags here -- the
+        # spec is the single source of truth for bundling quirks (PyNaCl,
+        # cffi, Info.plist keys) that CLI flags alone can't fully express.
+        run: pyinstaller --clean -y Lanesong.spec
 
       - name: Zip the .app for upload
         run: |

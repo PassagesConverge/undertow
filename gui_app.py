@@ -291,6 +291,17 @@ class BotController:
                 if text:
                     self._log(f"[ffmpeg] {text}")
 
+        def close(self):
+            # discord.py's stderr-pumping thread never calls close()/flush() on
+            # this object, so any trailing line ffmpeg writes without a final
+            # newline (common for the last, most informative message right
+            # before it dies) would otherwise sit in self._buffer forever and
+            # never reach the log. Called explicitly once playback stops.
+            text = self._buffer.decode("utf-8", errors="replace").strip()
+            self._buffer = b""
+            if text:
+                self._log(f"[ffmpeg] {text}")
+
     def _pump_helper_stderr(self, proc: subprocess.Popen):
         try:
             for line in proc.stderr:
@@ -381,6 +392,7 @@ class BotController:
                 return
 
             def after_playing(error):
+                ffmpeg_log.close()
                 if error:
                     self.log(f"Stream stopped with error: {error}")
                 else:
