@@ -23,6 +23,12 @@ PLATFORM = "mac" if sys.platform == "darwin" else "windows"
 CONFIG_DIR = Path.home() / ".undertow"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
+# ffmpeg and the audio helper are console-subsystem executables; spawning them from this
+# windowed app without this flag makes Windows briefly flash a console window for each one
+# (harmless, but visible every time sources are scanned). subprocess.CREATE_NO_WINDOW only
+# exists as an attribute on Windows, and passing a nonzero creationflags on other platforms
+# raises -- 0 is a no-op there, which is exactly what mac needs anyway.
+CREATE_NO_WINDOW = subprocess.CREATE_NO_WINDOW if PLATFORM == "windows" else 0
 
 def _migrate_legacy_config_dir() -> None:
     """One-time migration from the app's previous name (~/.lanesong)."""
@@ -142,7 +148,7 @@ def list_audio_devices(ffmpeg_path: str):
         if PLATFORM == "mac":
             result = subprocess.run(
                 [ffmpeg_path, "-f", "avfoundation", "-list_devices", "true", "-i", ""],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, text=True, timeout=10, creationflags=CREATE_NO_WINDOW,
             )
             in_section = False
             for line in result.stderr.splitlines():
@@ -158,7 +164,7 @@ def list_audio_devices(ffmpeg_path: str):
         else:
             result = subprocess.run(
                 [ffmpeg_path, "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, text=True, timeout=10, creationflags=CREATE_NO_WINDOW,
             )
             in_section = False
             for line in result.stderr.splitlines():
@@ -193,6 +199,7 @@ def list_running_apps(helper_path: str | None):
     try:
         result = subprocess.run(
             [helper_path, "list"], capture_output=True, text=True, timeout=10,
+            creationflags=CREATE_NO_WINDOW,
         )
         if result.returncode != 0:
             try:
@@ -371,6 +378,7 @@ class BotController:
                     self.audio_helper_proc = subprocess.Popen(
                         [helper_path, "capture", source_value],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        creationflags=CREATE_NO_WINDOW,
                     )
                     threading.Thread(
                         target=self._pump_helper_stderr,
