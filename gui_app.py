@@ -718,8 +718,19 @@ class App(tk.Tk):
 
         log_frame = ttk.LabelFrame(self, text="Status")
         log_frame.pack(fill="both", expand=True, **pad)
-        self.log_text = tk.Text(log_frame, height=12, state="disabled", wrap="word")
+        # Left in "normal" state (not "disabled") so mouse drag-selection and the
+        # default Ctrl+C/right-click-copy bindings work -- a disabled Text widget
+        # blocks selection entirely, not just typing. _block_log_edit below is what
+        # actually keeps it read-only instead.
+        self.log_text = tk.Text(log_frame, height=12, wrap="word")
         self.log_text.pack(fill="both", expand=True, padx=6, pady=6)
+        self.log_text.bind("<Key>", self._block_log_edit)
+        self.log_text.bind("<Control-a>", self._select_all_log)
+        self.log_text.bind("<Button-3>", self._show_log_context_menu)
+
+        self._log_menu = tk.Menu(self, tearoff=0)
+        self._log_menu.add_command(label="Copy", command=self._copy_log_selection)
+        self._log_menu.add_command(label="Select All", command=self._select_all_log)
 
         self._refresh_sources()
 
@@ -769,10 +780,38 @@ class App(tk.Tk):
 
     # -- Actions ----------------------------------------------------------
     def _append_log(self, msg: str):
-        self.log_text.config(state="normal")
         self.log_text.insert("end", msg + "\n")
         self.log_text.see("end")
-        self.log_text.config(state="disabled")
+
+    # Keeps the Status log read-only (no typing/deleting/pasting) while leaving
+    # navigation, text selection, and copying alone.
+    _LOG_ALLOWED_KEYSYMS = {
+        "Left", "Right", "Up", "Down", "Home", "End", "Prior", "Next",
+        "Shift_L", "Shift_R", "Control_L", "Control_R",
+    }
+
+    def _block_log_edit(self, event):
+        ctrl_held = bool(event.state & 0x4)
+        if ctrl_held and event.keysym.lower() in ("c", "a", "insert"):
+            return None
+        if event.keysym in self._LOG_ALLOWED_KEYSYMS:
+            return None
+        return "break"
+
+    def _select_all_log(self, _event=None):
+        self.log_text.tag_add("sel", "1.0", "end")
+        return "break"
+
+    def _copy_log_selection(self):
+        try:
+            selected = self.log_text.get("sel.first", "sel.last")
+        except tk.TclError:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(selected)
+
+    def _show_log_context_menu(self, event):
+        self._log_menu.tk_popup(event.x_root, event.y_root)
 
     def _refresh_sources(self):
         # list_audio_devices()/list_running_apps() shell out to ffmpeg and the
