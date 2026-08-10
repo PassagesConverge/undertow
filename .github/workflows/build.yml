@@ -66,7 +66,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path resources
           Copy-Item $exe.FullName resources/ffmpeg-win.exe
 
-      - uses: ilammy/msvc-dev-cmd@v2
+      - uses: ilammy/msvc-dev-cmd@v1
 
       - name: Build per-app audio capture helper (WASAPI process loopback)
         shell: pwsh

@@ -12,6 +12,9 @@ venv/
 build/
 dist/
 *.spec
+# ...except the hand-maintained spec build.yml actually builds from (not a throwaway
+# auto-generated one -- see the comment at the top of Undertow.spec).
+!Undertow.spec
 
 # Downloaded ffmpeg binaries (fetched fresh by CI, or by you locally)
 resources/ffmpeg-mac
