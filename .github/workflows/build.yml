@@ -30,20 +30,20 @@ jobs:
         run: native/mac/build.sh
 
       - name: Build .app with PyInstaller
-        # Uses Lanesong.spec rather than duplicating its flags here -- the
+        # Uses Undertow.spec rather than duplicating its flags here -- the
         # spec is the single source of truth for bundling quirks (PyNaCl,
         # cffi, Info.plist keys) that CLI flags alone can't fully express.
-        run: pyinstaller --clean -y Lanesong.spec
+        run: pyinstaller --clean -y Undertow.spec
 
       - name: Zip the .app for upload
         run: |
           cd dist
-          zip -r Lanesong-mac.zip Lanesong.app
+          zip -r Undertow-mac.zip Undertow.app
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Lanesong-mac
-          path: dist/Lanesong-mac.zip
+          name: Undertow-mac
+          path: dist/Undertow-mac.zip
 
   build-windows:
     runs-on: windows-latest
@@ -68,7 +68,7 @@ jobs:
 
       - name: Build .exe with PyInstaller
         run: |
-          pyinstaller --windowed --onefile --name "Lanesong" `
+          pyinstaller --windowed --onefile --name "Undertow" `
             --icon "resources/icon.ico" `
             --add-binary "resources/ffmpeg-win.exe;resources" `
             --add-data "resources/icon.png;resources" `
@@ -78,5 +78,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Lanesong-windows
-          path: dist/Lanesong.exe
+          name: Undertow-windows
+          path: dist/Undertow.exe

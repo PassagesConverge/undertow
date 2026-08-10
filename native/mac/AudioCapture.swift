@@ -1,4 +1,4 @@
-// Lanesong per-app audio capture helper.
+// Undertow per-app audio capture helper.
 //
 // Usage:
 //   AudioCapture list                 -> prints {"apps":[{"bundleId","name","pid"}, ...]} to stdout
@@ -177,7 +177,7 @@ func capture(bundleId: String) async {
         let output = AudioOutput()
         let delegate = StreamStopper()
         let stream = SCStream(filter: filter, configuration: config, delegate: delegate)
-        try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: DispatchQueue(label: "lanesong.audio.output"))
+        try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: DispatchQueue(label: "undertow.audio.output"))
         try await stream.startCapture()
 
         // Run until killed (Python terminates this process on Stop/Leave/quit).

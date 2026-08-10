@@ -1,5 +1,5 @@
 """
-Lanesong - Desktop GUI
+Undertow - Desktop GUI
 
 A point-and-click front end for streaming local system audio into a Discord
 voice channel. No command line needed once packaged (see README.md).
@@ -20,8 +20,15 @@ from tkinter import ttk, messagebox
 import discord
 
 PLATFORM = "mac" if sys.platform == "darwin" else "windows"
-CONFIG_DIR = Path.home() / ".lanesong"
+CONFIG_DIR = Path.home() / ".undertow"
 CONFIG_FILE = CONFIG_DIR / "config.json"
+
+
+def _migrate_legacy_config_dir() -> None:
+    """One-time migration from the app's previous name (~/.lanesong)."""
+    legacy_dir = Path.home() / ".lanesong"
+    if legacy_dir.exists() and not CONFIG_DIR.exists():
+        legacy_dir.rename(CONFIG_DIR)
 
 # Discord voice channel bitrate ceilings: 64 is a new channel's default, 96 is the max
 # for a non-boosted server, and 128/256/384 are the maxes unlocked by boost levels 1-3.
@@ -40,7 +47,7 @@ INSTRUCTIONS_PAGES = [
 1. Go to `discord.com/developers/applications` in your browser and log in.
 2. Click **New Application**, give it any name (e.g. "My Audio Bot"), and create it.
 3. In the left sidebar, click **Bot**.
-4. Click **Reset Token**, then copy the token that appears. **Keep this secret** — anyone with it can control your bot. Paste it into the **Bot Token** field in Lanesong (page 4, "Use Lanesong").
+4. Click **Reset Token**, then copy the token that appears. **Keep this secret** — anyone with it can control your bot. Paste it into the **Bot Token** field in Undertow (page 4, "Use Undertow").
 5. No privileged intents need to be turned on for this app — you can leave the toggles on the Bot page as they are.
 6. In the left sidebar, click **OAuth2**, then **URL Generator**.
 7. Under **Scopes**, check **bot**.
@@ -71,7 +78,7 @@ Set that output to the **Multi-Output Device** you made on the previous page (or
 ## Windows
 Set that output to **CABLE Input (VB-Audio Virtual Cable)**.
 """),
-    ("4. Use Lanesong", """\
+    ("4. Use Undertow", """\
 1. Paste your bot token into the **Bot Token** field and click **Connect**.
 2. Pick your **Server** and **Channel** from the dropdowns, then click **Join Channel**.
 3. Pick your audio source from the dropdown (click **Refresh** if you don't see it yet). This lists both virtual devices (e.g. "Device: BlackHole 2ch" or "Device: CABLE Output") and, on macOS, running apps you can capture directly (e.g. "App: Spotify") — no virtual device needed for those. The first time you pick an app, macOS will ask you to grant Screen Recording permission (this is how it gates per-app audio capture); approve it, then try again.
@@ -102,7 +109,7 @@ def get_audio_helper_path() -> str | None:
     """Path to the per-app audio capture helper. macOS only for now."""
     if PLATFORM != "mac":
         return None
-    bundled = resource_path(os.path.join("resources", "lanesong-audio-helper"))
+    bundled = resource_path(os.path.join("resources", "undertow-audio-helper"))
     return bundled if os.path.exists(bundled) else None
 
 
@@ -110,6 +117,7 @@ def get_audio_helper_path() -> str | None:
 # Config persistence (remembers token/settings between launches)
 # --------------------------------------------------------------------------
 def load_config() -> dict:
+    _migrate_legacy_config_dir()
     if CONFIG_FILE.exists():
         try:
             return json.loads(CONFIG_FILE.read_text())
@@ -306,7 +314,7 @@ class BotController:
                     err = None
                 if err == "screen_recording_permission_required":
                     self.log(
-                        "Audio capture failed: Lanesong needs Screen Recording "
+                        "Audio capture failed: Undertow needs Screen Recording "
                         "permission. Enable it in System Settings > Privacy & "
                         "Security > Screen Recording, then try again."
                     )
@@ -497,7 +505,7 @@ def _render_instructions_page(text: tk.Text, body: str):
 class InstructionsWindow(tk.Toplevel):
     def __init__(self, parent, show_on_startup: bool, on_close_callback):
         super().__init__(parent)
-        self.title("How to set up Lanesong")
+        self.title("How to set up Undertow")
         self.geometry("640x560")
         self.minsize(520, 420)
         self.on_close_callback = on_close_callback
@@ -599,7 +607,7 @@ class SettingsWindow(tk.Toplevel):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Lanesong")
+        self.title("Undertow")
         self._set_window_icon()
         self.geometry("700x560")
         self.minsize(620, 560)
@@ -820,7 +828,7 @@ class App(tk.Tk):
     def _prompt_screen_recording_permission(self):
         if messagebox.askyesno(
             "Screen Recording permission needed",
-            "To capture audio from a specific app, Lanesong needs Screen "
+            "To capture audio from a specific app, Undertow needs Screen "
             "Recording permission (macOS gates per-app audio capture behind "
             "it, the same as screen capture).\n\n"
             "Open System Settings > Privacy & Security > Screen Recording now?",

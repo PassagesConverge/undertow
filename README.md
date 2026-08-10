@@ -1,4 +1,4 @@
-# Lanesong
+# Undertow
 
 Streams audio from any app/program on your computer into a Discord voice channel,
 using a virtual audio cable + FFmpeg + discord.py.
@@ -76,7 +76,7 @@ ffmpeg -list_devices true -f dshow -i dummy
 ## 4. Install and run
 
 ```bash
-cd lanesong
+cd undertow
 python3 -m venv venv
 source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
@@ -150,7 +150,7 @@ app never installs FFmpeg or touches a terminal.
 2. Go to the repo's **Actions** tab → **Build desktop app** → **Run workflow**
    (or just push a tag like `v1.0.0` and it runs automatically).
 3. Wait a few minutes, then open the finished run and download the
-   **Lanesong-mac** and **Lanesong-windows** artifacts.
+   **Undertow-mac** and **Undertow-windows** artifacts.
 
 That gives you a `.app` (zipped) and a standalone `.exe`, each with FFmpeg baked in,
 built on real macOS/Windows runners — no Windows machine required on your end.
@@ -164,13 +164,13 @@ pip install -r requirements-dev.txt
 #   resources/ffmpeg-win.exe  (Windows, e.g. from gyan.dev/ffmpeg/builds)
 
 # macOS:
-pyinstaller --windowed --name "Lanesong" \
+pyinstaller --windowed --name "Undertow" \
   --icon "resources/icon.icns" \
   --add-binary "resources/ffmpeg-mac:resources" \
   --add-data "resources/icon.png:resources" gui_app.py
 
 # Windows (run this ON a Windows machine — PyInstaller doesn't cross-compile):
-pyinstaller --windowed --onefile --name "Lanesong" ^
+pyinstaller --windowed --onefile --name "Undertow" ^
   --icon "resources/icon.ico" ^
   --add-binary "resources/ffmpeg-win.exe;resources" ^
   --add-data "resources/icon.png;resources" gui_app.py

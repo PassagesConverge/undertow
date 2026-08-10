@@ -1,17 +1,17 @@
-# Lanesong — Roadmap
+# Undertow — Roadmap
 
 ## Architecture
 
-### Merge `lanesong-audio-helper` into the main process (remove the subprocess boundary)
+### Merge `undertow-audio-helper` into the main process (remove the subprocess boundary)
 **Size: L** (large — likely multi-day, not a quick refactor)
 
 Why: `gui_app.py` currently shells out to a separately-compiled Swift binary
-(`native/mac/AudioCapture.swift` → `resources/lanesong-audio-helper`) via
+(`native/mac/AudioCapture.swift` → `resources/undertow-audio-helper`) via
 `subprocess.Popen`/`subprocess.run` for all ScreenCaptureKit work (listing apps,
 capturing per-app audio). Because it's a distinct executable, macOS TCC can treat it
 as its own requester for the Screen Recording permission, separate from the signed
-`Lanesong.app` process — this is part of why the permission prompt/Settings entry
-doesn't attribute cleanly to "Lanesong" (see conversation from 2026-07-29). Making
+`Undertow.app` process — this is part of why the permission prompt/Settings entry
+doesn't attribute cleanly to "Undertow" (see conversation from 2026-07-29). Making
 ScreenCaptureKit calls happen in-process (no child executable) removes that ambiguity
 entirely: there's only ever one process, one code-signed identity, so TCC attribution
 is a non-issue regardless of signing status.
@@ -45,7 +45,7 @@ window/tab. So this can't be built as an extension of the current mac capture pa
 
 Rough approach: would need a browser extension using `chrome.tabCapture` to grab a
 specific tab's audio, plus a native messaging host (or local WebSocket server run by
-Lanesong) to get that audio out of the extension's sandbox and into the existing
+Undertow) to get that audio out of the extension's sandbox and into the existing
 FFmpeg/Discord pipeline. Realistically Chromium-only for a first version (Chrome,
 Brave, Edge); Firefox and Safari have different/weaker tab-capture APIs and would be
 separate follow-on work, if pursued at all. This is a genuinely new subsystem —
