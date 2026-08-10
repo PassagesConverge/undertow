@@ -39,8 +39,14 @@
 
 namespace {
 
-void writeError(const std::string& code) {
-    std::string json = "{\"error\":\"" + code + "\"}";
+void writeError(const std::string& code, HRESULT hr = S_OK) {
+    std::string json = "{\"error\":\"" + code;
+    if (hr != S_OK) {
+        char buf[24];
+        snprintf(buf, sizeof(buf), " (hr=0x%08lX)", static_cast<unsigned long>(hr));
+        json += buf;
+    }
+    json += "\"}";
     fputs(json.c_str(), stderr);
     fputc('\n', stderr);
     fflush(stderr);
@@ -206,7 +212,7 @@ private:
 int captureCommand(DWORD pid) {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(hr)) {
-        writeError("com_init_failed");
+        writeError("com_init_failed", hr);
         return 1;
     }
 
@@ -231,7 +237,7 @@ int captureCommand(DWORD pid) {
     hr = ActivateAudioInterfaceAsync(
         VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient), &activateParams, handler, &asyncOp);
     if (FAILED(hr)) {
-        writeError("activate_failed");
+        writeError("activate_failed", hr);
         handler->Release();
         return 1;
     }
@@ -245,7 +251,7 @@ int captureCommand(DWORD pid) {
     handler->Release();
 
     if (FAILED(hr) || FAILED(activateResult) || !audioInterface) {
-        writeError("app_not_found");
+        writeError("app_not_found", FAILED(hr) ? hr : activateResult);
         if (audioInterface) audioInterface->Release();
         return 1;
     }
@@ -254,7 +260,7 @@ int captureCommand(DWORD pid) {
     hr = audioInterface->QueryInterface(IID_PPV_ARGS(&audioClient));
     audioInterface->Release();
     if (FAILED(hr)) {
-        writeError("no_audio_client");
+        writeError("no_audio_client", hr);
         return 1;
     }
 
@@ -277,7 +283,7 @@ int captureCommand(DWORD pid) {
             AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
         0, 0, &wfx, nullptr);
     if (FAILED(hr)) {
-        writeError("initialize_failed");
+        writeError("initialize_failed", hr);
         audioClient->Release();
         return 1;
     }
@@ -290,7 +296,7 @@ int captureCommand(DWORD pid) {
     }
     hr = audioClient->SetEventHandle(sampleEvent);
     if (FAILED(hr)) {
-        writeError("set_event_failed");
+        writeError("set_event_failed", hr);
         CloseHandle(sampleEvent);
         audioClient->Release();
         return 1;
@@ -299,7 +305,7 @@ int captureCommand(DWORD pid) {
     IAudioCaptureClient* captureClient = nullptr;
     hr = audioClient->GetService(IID_PPV_ARGS(&captureClient));
     if (FAILED(hr)) {
-        writeError("no_capture_client");
+        writeError("no_capture_client", hr);
         CloseHandle(sampleEvent);
         audioClient->Release();
         return 1;
@@ -311,7 +317,7 @@ int captureCommand(DWORD pid) {
 
     hr = audioClient->Start();
     if (FAILED(hr)) {
-        writeError("start_failed");
+        writeError("start_failed", hr);
         captureClient->Release();
         CloseHandle(sampleEvent);
         audioClient->Release();
