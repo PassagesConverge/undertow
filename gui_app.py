@@ -775,6 +775,16 @@ class App(ttk.Window):
             self.after(200, self._on_connect)
 
     def _set_window_icon(self):
+        # On Windows, ttkbootstrap's Window sets its own default icon via wm_iconbitmap()
+        # (the native Win32 icon that the title bar, taskbar, and Volume Mixer read),
+        # not iconphoto() -- so iconphoto() alone doesn't reliably override it here the
+        # way it does on mac. iconbitmap() with a real .ico is what actually sticks.
+        if PLATFORM == "windows":
+            ico_path = resource_path(os.path.join("resources", "icon.ico"))
+            if os.path.exists(ico_path):
+                self.iconbitmap(ico_path)
+                return
+
         icon_path = resource_path(os.path.join("resources", "icon.png"))
         if os.path.exists(icon_path):
             self._icon_image = tk.PhotoImage(file=icon_path)

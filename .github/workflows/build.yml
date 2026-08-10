@@ -79,6 +79,7 @@ jobs:
             --add-binary "resources/ffmpeg-win.exe;resources" `
             --add-binary "resources/undertow-audio-helper.dll;resources" `
             --add-data "resources/icon.png;resources" `
+            --add-data "resources/icon.ico;resources" `
             --collect-all nacl `
             --collect-all ttkbootstrap `
             --hidden-import _cffi_backend `
