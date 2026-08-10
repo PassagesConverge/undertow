@@ -175,14 +175,14 @@ pyinstaller --windowed --name "Undertow" \
   --add-data "resources/icon.png:resources" gui_app.py
 
 # Windows (run this ON a Windows machine — PyInstaller doesn't cross-compile):
-# First build the per-app audio capture helper from a Developer PowerShell for VS
-# (needs cl.exe on PATH):
+# First build the per-app audio capture helper DLL from a Developer PowerShell for VS
+# (needs cl.exe on PATH). It's loaded in-process via ctypes, not run as a subprocess:
 native/windows/build.ps1
 
 pyinstaller --windowed --onefile --name "Undertow" ^
   --icon "resources/icon.ico" ^
   --add-binary "resources/ffmpeg-win.exe;resources" ^
-  --add-binary "resources/undertow-audio-helper.exe;resources" ^
+  --add-binary "resources/undertow-audio-helper.dll;resources" ^
   --add-data "resources/icon.png;resources" gui_app.py
 ```
 
@@ -226,9 +226,11 @@ app's audio somewhere other than the speakers.
   to non-technical people who'd otherwise bail at the warning screen.
 - One bot token per running app instance — if multiple people want to run their own
   copy simultaneously, each needs their own bot application/token.
-- The Windows per-app capture helper (`native/windows/AudioCaptureHelper.cpp`) has been
-  confirmed working against a real app on real Windows hardware via a GitHub Actions build.
-  If picking an "App: ..." source ever fails, a "Device: ..." source (VB-Cable) is the fallback.
+- The Windows per-app capture helper (`native/windows/AudioCaptureHelper.cpp`) runs
+  in-process as a DLL, loaded via ctypes, rather than as a separate helper subprocess —
+  this is what keeps Windows Volume Mixer showing only one "Undertow" audio session
+  instead of a second, separate-looking entry next to it. If picking an "App: ..."
+  source ever fails, a "Device: ..." source (VB-Cable) is the fallback.
 
 ## Notes & troubleshooting
 

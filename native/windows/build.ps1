@@ -1,4 +1,7 @@
-# Builds undertow-audio-helper.exe into resources/, for local dev builds and CI alike.
+# Builds undertow-audio-helper.dll into resources/, for local dev builds and CI alike.
+# It's a DLL (not an .exe) because gui_app.py loads it in-process via ctypes rather than
+# spawning it as a separate helper process -- see the file header comment in
+# AudioCaptureHelper.cpp for the exported function API.
 #
 # Requires an MSVC dev environment on PATH (cl.exe/link.exe) -- either run this from a
 # "Developer PowerShell for VS" shortcut, or call vcvarsall.bat first. CI sets this up via
@@ -16,11 +19,11 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $outDir = Resolve-Path $outDir
 
 $source = Join-Path $scriptDir "AudioCaptureHelper.cpp"
-$outExe = Join-Path $outDir "undertow-audio-helper.exe"
+$outDll = Join-Path $outDir "undertow-audio-helper.dll"
 
-& cl.exe /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE `
+& cl.exe /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /LD `
     $source `
-    /Fe:"$outExe" /Fo:"$outDir\" `
+    /Fe:"$outDll" /Fo:"$outDir\" `
     /link ole32.lib mmdevapi.lib uuid.lib user32.lib
 
 if ($LASTEXITCODE -ne 0) {
@@ -28,5 +31,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Remove-Item -ErrorAction SilentlyContinue (Join-Path $outDir "AudioCaptureHelper.obj")
+Remove-Item -ErrorAction SilentlyContinue (Join-Path $outDir "undertow-audio-helper.lib")
+Remove-Item -ErrorAction SilentlyContinue (Join-Path $outDir "undertow-audio-helper.exp")
 
-Write-Host "Built $outExe"
+Write-Host "Built $outDll"

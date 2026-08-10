@@ -68,7 +68,7 @@ jobs:
 
       - uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Build per-app audio capture helper (WASAPI process loopback)
+      - name: Build per-app audio capture helper DLL (WASAPI process loopback)
         shell: pwsh
         run: native/windows/build.ps1
 
@@ -77,9 +77,10 @@ jobs:
           pyinstaller --windowed --onefile --name "Undertow" `
             --icon "resources/icon.ico" `
             --add-binary "resources/ffmpeg-win.exe;resources" `
-            --add-binary "resources/undertow-audio-helper.exe;resources" `
+            --add-binary "resources/undertow-audio-helper.dll;resources" `
             --add-data "resources/icon.png;resources" `
             --collect-all nacl `
+            --collect-all ttkbootstrap `
             --hidden-import _cffi_backend `
             gui_app.py
 

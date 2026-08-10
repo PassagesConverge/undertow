@@ -5,30 +5,40 @@
 ### Merge `undertow-audio-helper` into the main process (remove the subprocess boundary)
 **Size: L** (large — likely multi-day, not a quick refactor)
 
-Why: `gui_app.py` currently shells out to a separately-compiled Swift binary
-(`native/mac/AudioCapture.swift` → `resources/undertow-audio-helper`) via
-`subprocess.Popen`/`subprocess.run` for all ScreenCaptureKit work (listing apps,
-capturing per-app audio). Because it's a distinct executable, macOS TCC can treat it
-as its own requester for the Screen Recording permission, separate from the signed
+Why: `gui_app.py` used to shell out to separately-compiled per-platform binaries for
+per-app audio capture. Being a distinct executable on mac lets macOS TCC treat it as
+its own requester for the Screen Recording permission, separate from the signed
 `Undertow.app` process — this is part of why the permission prompt/Settings entry
-doesn't attribute cleanly to "Undertow" (see conversation from 2026-07-29). Making
-ScreenCaptureKit calls happen in-process (no child executable) removes that ambiguity
-entirely: there's only ever one process, one code-signed identity, so TCC attribution
-is a non-issue regardless of signing status.
+doesn't attribute cleanly to "Undertow" (see conversation from 2026-07-29). On Windows,
+being a distinct executable meant it opened its own WASAPI audio session, so Windows
+Volume Mixer showed a separate "undertow-audio-helper" entry next to "Undertow"
+(reported 2026-08-10). Making the native capture calls happen in-process (no child
+executable) removes both problems: there's only ever one process, one identity.
 
-Rough approach: replace the subprocess boundary with an in-process bridge —
-e.g. compile the ScreenCaptureKit code as a callable dylib/framework and call it from
-Python via ctypes/cffi, or explore PyObjC bindings directly. The hard part isn't the
-call itself but getting the continuous raw PCM audio stream (currently piped over
-stdout from the helper) across the FFI boundary reliably, since `SCStream`'s audio
-delivery is async/callback-based and needs bridging into Python's threading/asyncio
-pipeline without glitches or drops. A full Swift-native rewrite of the whole app
-(replacing Tkinter) would be a much bigger, XL-sized undertaking — not in scope here,
-this item is specifically about closing the process boundary for the audio capture
-path.
+**Windows: done.** `native/windows/AudioCaptureHelper.cpp` is now built as a DLL
+(`native/windows/build.ps1`) and loaded in-process via ctypes (`WindowsAudioHelper` in
+`gui_app.py`) instead of spawned as a subprocess. WASAPI's process-loopback capture is
+a blocking read loop (not callback-based), which made this a much more contained change
+than the mac side below — a background thread feeds a bounded ring buffer that
+`UndertowReadCapture` drains, matching the `.read(n)` contract discord.py's
+`FFmpegOpusAudio(pipe=True, ...)` already expected from a subprocess's stdout pipe.
 
-Status: not started. Codesigning (Developer ID + stable Team ID) is a separate,
-smaller prerequisite/parallel fix for the same permission-attribution problem.
+**Mac: not started.** `gui_app.py` still shells out to a separately-compiled Swift
+binary (`native/mac/AudioCapture.swift` → `resources/undertow-audio-helper`) via
+`subprocess.Popen`/`subprocess.run` for all ScreenCaptureKit work (listing apps,
+capturing per-app audio). Rough approach: replace the subprocess boundary with an
+in-process bridge — e.g. compile the ScreenCaptureKit code as a callable
+dylib/framework and call it from Python via ctypes/cffi, or explore PyObjC bindings
+directly. The hard part isn't the call itself but getting the continuous raw PCM audio
+stream (currently piped over stdout from the helper) across the FFI boundary reliably,
+since `SCStream`'s audio delivery is async/callback-based and needs bridging into
+Python's threading/asyncio pipeline without glitches or drops — harder than the
+Windows side turned out to be, precisely because Windows's capture loop was already
+blocking/pollable rather than callback-driven. A full Swift-native rewrite of the whole
+app (replacing Tkinter) would be a much bigger, XL-sized undertaking — not in scope
+here, this item is specifically about closing the process boundary for the audio
+capture path. Codesigning (Developer ID + stable Team ID) is a separate, smaller
+prerequisite/parallel fix for the same mac permission-attribution problem.
 
 ## Features
 

@@ -10,6 +10,7 @@
 from PyInstaller.utils.hooks import collect_all
 
 nacl_datas, nacl_binaries, nacl_hiddenimports = collect_all("nacl")
+ttkbootstrap_datas, ttkbootstrap_binaries, ttkbootstrap_hiddenimports = collect_all("ttkbootstrap")
 
 a = Analysis(
     ["gui_app.py"],
@@ -18,12 +19,14 @@ a = Analysis(
         ("resources/ffmpeg-mac", "resources"),
         ("resources/undertow-audio-helper", "resources"),
         *nacl_binaries,
+        *ttkbootstrap_binaries,
     ],
     datas=[
         ("resources/icon.png", "resources"),
         *nacl_datas,
+        *ttkbootstrap_datas,
     ],
-    hiddenimports=["_cffi_backend", *nacl_hiddenimports],
+    hiddenimports=["_cffi_backend", *nacl_hiddenimports, *ttkbootstrap_hiddenimports],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

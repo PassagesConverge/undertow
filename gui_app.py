@@ -6,6 +6,7 @@ voice channel. No command line needed once packaged (see README.md).
 """
 
 import asyncio
+import ctypes
 import json
 import os
 import queue
@@ -15,19 +16,24 @@ import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk, messagebox
+from tkinter import messagebox
 
 import discord
+import ttkbootstrap as ttk
+
+THEME = "flatly"
 
 PLATFORM = "mac" if sys.platform == "darwin" else "windows"
 CONFIG_DIR = Path.home() / ".undertow"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
-# ffmpeg and the audio helper are console-subsystem executables; spawning them from this
-# windowed app without this flag makes Windows briefly flash a console window for each one
-# (harmless, but visible every time sources are scanned). subprocess.CREATE_NO_WINDOW only
-# exists as an attribute on Windows, and passing a nonzero creationflags on other platforms
-# raises -- 0 is a no-op there, which is exactly what mac needs anyway.
+# ffmpeg (and, on mac, the audio capture helper subprocess) are console-subsystem
+# executables; spawning them from this windowed app without this flag makes Windows
+# briefly flash a console window for each one (harmless, but visible every time sources
+# are scanned). subprocess.CREATE_NO_WINDOW only exists as an attribute on Windows, and
+# passing a nonzero creationflags on other platforms raises -- 0 is a no-op there, which
+# is exactly what mac needs anyway. The Windows audio capture helper doesn't need this at
+# all: it's loaded in-process as a DLL (see WindowsAudioHelper below), not spawned.
 CREATE_NO_WINDOW = subprocess.CREATE_NO_WINDOW if PLATFORM == "windows" else 0
 
 def _migrate_legacy_config_dir() -> None:
@@ -103,12 +109,114 @@ def get_ffmpeg_path() -> str:
 
 
 def get_audio_helper_path() -> str | None:
-    """Path to the per-app audio capture helper (ScreenCaptureKit on mac, WASAPI process
-    loopback on Windows -- see native/mac/AudioCapture.swift and
-    native/windows/AudioCaptureHelper.cpp)."""
-    bundled_name = "undertow-audio-helper" if PLATFORM == "mac" else "undertow-audio-helper.exe"
-    bundled = resource_path(os.path.join("resources", bundled_name))
+    """Path to the per-app audio capture helper subprocess (ScreenCaptureKit on mac --
+    see native/mac/AudioCapture.swift). Windows doesn't use a helper subprocess: its
+    per-app capture runs in-process instead, via WindowsAudioHelper below."""
+    if PLATFORM != "mac":
+        return None
+    bundled = resource_path(os.path.join("resources", "undertow-audio-helper"))
     return bundled if os.path.exists(bundled) else None
+
+
+# --------------------------------------------------------------------------
+# Windows per-app audio capture: loaded in-process from undertow-audio-helper.dll (see
+# native/windows/AudioCaptureHelper.cpp) via ctypes, rather than run as a subprocess like
+# the mac helper -- this keeps Windows Volume Mixer showing only one audio session
+# ("Undertow"), not a separate helper process next to it.
+# --------------------------------------------------------------------------
+class WindowsAudioHelper:
+    """Thin ctypes wrapper around undertow-audio-helper.dll's exported C functions."""
+
+    def __init__(self, dll_path: str):
+        self._lib = ctypes.CDLL(dll_path)
+
+        self._lib.UndertowListApps.argtypes = []
+        self._lib.UndertowListApps.restype = ctypes.c_void_p
+
+        self._lib.UndertowFreeString.argtypes = [ctypes.c_void_p]
+        self._lib.UndertowFreeString.restype = None
+
+        self._lib.UndertowStartCapture.argtypes = [ctypes.c_ulong, ctypes.POINTER(ctypes.c_void_p)]
+        self._lib.UndertowStartCapture.restype = ctypes.c_void_p
+
+        self._lib.UndertowReadCapture.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        self._lib.UndertowReadCapture.restype = ctypes.c_int
+
+        self._lib.UndertowStopCapture.argtypes = [ctypes.c_void_p]
+        self._lib.UndertowStopCapture.restype = None
+
+    def _take_string(self, ptr) -> str | None:
+        """Decodes a malloc'd C string returned by the DLL and frees it (via the pointer
+        value itself, not the decoded copy -- freeing the wrong thing would corrupt the
+        DLL's heap)."""
+        if not ptr:
+            return None
+        try:
+            return ctypes.cast(ptr, ctypes.c_char_p).value.decode("utf-8", errors="replace")
+        finally:
+            self._lib.UndertowFreeString(ptr)
+
+    def list_apps(self):
+        """Returns (apps, permission_denied) -- same shape list_running_apps() expects
+        from the mac subprocess path. permission_denied is always False: Windows has no
+        equivalent of macOS's Screen Recording permission gate."""
+        text = self._take_string(self._lib.UndertowListApps())
+        try:
+            data = json.loads(text) if text else {}
+        except json.JSONDecodeError:
+            data = {}
+        apps = [(a["id"], a["name"]) for a in data.get("apps", [])]
+        apps.sort(key=lambda a: a[1].lower())
+        return apps, False
+
+    def start_capture(self, pid: str) -> "WindowsCaptureSource":
+        """Returns a WindowsCaptureSource streaming that process's audio, or raises
+        RuntimeError with the helper's JSON error (e.g. '{"error":"app_not_found"}') on
+        failure."""
+        error_ptr = ctypes.c_void_p()
+        handle = self._lib.UndertowStartCapture(int(pid), ctypes.byref(error_ptr))
+        if not handle:
+            raise RuntimeError(self._take_string(error_ptr.value) or '{"error":"unknown"}')
+        return WindowsCaptureSource(self._lib, handle)
+
+
+class WindowsCaptureSource:
+    """File-like object handed directly to discord.FFmpegOpusAudio as its pipe source --
+    only needs .read(n), same contract a subprocess's stdout pipe already satisfies.
+    Reads raw PCM straight out of the DLL's internal capture buffer; no subprocess/OS
+    pipe involved."""
+
+    def __init__(self, lib, handle):
+        self._lib = lib
+        self._handle = handle
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            n = 65536
+        buf = ctypes.create_string_buffer(n)
+        count = self._lib.UndertowReadCapture(self._handle, buf, n)
+        return buf.raw[:count] if count > 0 else b""
+
+    def stop(self):
+        if self._handle:
+            self._lib.UndertowStopCapture(self._handle)
+            self._handle = None
+
+
+def get_windows_audio_helper() -> "WindowsAudioHelper | None":
+    """Loads undertow-audio-helper.dll. Returns None on mac, or if the DLL isn't bundled/
+    loadable (e.g. running from source without having built it -- see
+    native/windows/build.ps1)."""
+    if PLATFORM != "windows":
+        return None
+    dll_path = resource_path(os.path.join("resources", "undertow-audio-helper.dll"))
+    if not os.path.exists(dll_path):
+        return None
+    try:
+        return WindowsAudioHelper(dll_path)
+    except OSError as e:
+        print(f"Failed to load audio helper DLL: {e}")
+        return None
 
 
 # --------------------------------------------------------------------------
@@ -182,9 +290,17 @@ SCREEN_RECORDING_SETTINGS_URL = (
 )
 
 
-def list_running_apps(helper_path: str | None):
+def list_running_apps(helper_path: str | None, win_helper: "WindowsAudioHelper | None" = None):
     """Returns (apps, permission_denied). apps is [(id, name), ...] -- id is a bundle ID
     on mac, a process ID (as a string) on Windows."""
+    if PLATFORM == "windows":
+        if not win_helper:
+            return [], False
+        try:
+            return win_helper.list_apps()
+        except Exception as e:
+            print(f"App listing failed: {e}")
+            return [], False
     if not helper_path:
         return [], False
     try:
@@ -329,7 +445,12 @@ class BotController:
     def _stop_audio_helper(self):
         proc = self.audio_helper_proc
         self.audio_helper_proc = None
-        if proc and proc.poll() is None:
+        if proc is None:
+            return
+        if PLATFORM == "windows":
+            proc.stop()
+            return
+        if proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(timeout=3)
@@ -339,6 +460,7 @@ class BotController:
     def start_stream(
         self, source_kind: str, source_value: str, bitrate: int, application: str,
         ffmpeg_path: str, helper_path: str | None = None,
+        win_helper: "WindowsAudioHelper | None" = None,
     ):
         async def _stream():
             if not self.voice_client or not self.voice_client.is_connected():
@@ -366,17 +488,22 @@ class BotController:
             ffmpeg_log = self._FFmpegLogSink(self.log)
             try:
                 if source_kind == "app":
-                    self.audio_helper_proc = subprocess.Popen(
-                        [helper_path, "capture", source_value],
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        creationflags=CREATE_NO_WINDOW,
-                    )
-                    threading.Thread(
-                        target=self._pump_helper_stderr,
-                        args=(self.audio_helper_proc,), daemon=True,
-                    ).start()
+                    if PLATFORM == "windows":
+                        self.audio_helper_proc = win_helper.start_capture(source_value)
+                        pipe_source = self.audio_helper_proc
+                    else:
+                        self.audio_helper_proc = subprocess.Popen(
+                            [helper_path, "capture", source_value],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            creationflags=CREATE_NO_WINDOW,
+                        )
+                        threading.Thread(
+                            target=self._pump_helper_stderr,
+                            args=(self.audio_helper_proc,), daemon=True,
+                        ).start()
+                        pipe_source = self.audio_helper_proc.stdout
                     source = discord.FFmpegOpusAudio(
-                        source=self.audio_helper_proc.stdout,
+                        source=pipe_source,
                         pipe=True,
                         bitrate=bitrate,
                         executable=ffmpeg_path,
@@ -471,9 +598,10 @@ def _render_instructions_page(text: tk.Text, body: str):
     """Renders the small markup described above INSTRUCTIONS_PAGES into a
     read-only Text widget: headings, numbered/bulleted steps that wrap with a
     hanging indent, and inline **bold**/`code` spans."""
-    text.tag_configure("heading", font=("Helvetica", 13, "bold"), spacing1=10, spacing3=6)
+    colors = ttk.Style().colors
+    text.tag_configure("heading", font=("Helvetica", 13, "bold"), spacing1=10, spacing3=6, foreground=colors.primary)
     text.tag_configure("bold", font=("Helvetica", 12, "bold"))
-    text.tag_configure("mono", font=("Menlo", 11))
+    text.tag_configure("mono", font=("Menlo", 11), foreground=colors.secondary)
     text.tag_configure("step", lmargin1=4, lmargin2=22, spacing3=8)
     text.tag_configure("bullet", lmargin1=20, lmargin2=38, spacing3=4)
     text.tag_configure("body", spacing3=8)
@@ -522,9 +650,12 @@ class InstructionsWindow(tk.Toplevel):
             scrollbar = ttk.Scrollbar(page)
             scrollbar.pack(side="right", fill="y")
 
+            colors = ttk.Style().colors
             text = tk.Text(
                 page, wrap="word", yscrollcommand=scrollbar.set,
                 font=("Helvetica", 12), padx=10, pady=10, borderwidth=0,
+                background=colors.bg, foreground=colors.fg, insertbackground=colors.fg,
+                selectbackground=colors.selectbg, selectforeground=colors.selectfg,
             )
             _render_instructions_page(text, body)
             text.config(state="disabled")
@@ -570,7 +701,7 @@ class SettingsWindow(tk.Toplevel):
         container = ttk.Frame(self)
         container.pack(fill="both", expand=True, padx=10, pady=4)
 
-        canvas = tk.Canvas(container, highlightthickness=0)
+        canvas = tk.Canvas(container, highlightthickness=0, background=ttk.Style().colors.bg)
         scrollbar = ttk.Scrollbar(container, orient="vertical", command=canvas.yview)
         list_frame = ttk.Frame(canvas)
 
@@ -606,9 +737,9 @@ class SettingsWindow(tk.Toplevel):
 # --------------------------------------------------------------------------
 # GUI
 # --------------------------------------------------------------------------
-class App(tk.Tk):
+class App(ttk.Window):
     def __init__(self):
-        super().__init__()
+        super().__init__(themename=THEME)
         self.title("Undertow")
         self._set_window_icon()
         self.geometry("700x560")
@@ -620,6 +751,7 @@ class App(tk.Tk):
         self.controller = BotController(self.log_queue, self.state_queue)
         self.ffmpeg_path = get_ffmpeg_path()
         self.audio_helper_path = get_audio_helper_path()
+        self.win_helper = get_windows_audio_helper()
         self.config_data = load_config()
 
         self.guild_map = {}   # name -> guild object
@@ -654,8 +786,12 @@ class App(tk.Tk):
 
         top_bar = ttk.Frame(self)
         top_bar.pack(fill="x", padx=10, pady=(10, 0))
-        ttk.Button(top_bar, text="📖 Instructions", command=self._show_instructions).pack(side="right")
-        ttk.Button(top_bar, text="⚙ Settings", command=self._show_settings).pack(side="right", padx=(0, 6))
+        ttk.Button(
+            top_bar, text="📖 Instructions", command=self._show_instructions, bootstyle="secondary-outline",
+        ).pack(side="right")
+        ttk.Button(
+            top_bar, text="⚙ Settings", command=self._show_settings, bootstyle="secondary-outline",
+        ).pack(side="right", padx=(0, 6))
 
         token_frame = ttk.LabelFrame(self, text="1. Bot Token")
         token_frame.pack(fill="x", **pad)
@@ -667,7 +803,7 @@ class App(tk.Tk):
             token_frame, text="Show", variable=self.show_token_var,
             command=self._toggle_token_visibility,
         ).pack(side="left", padx=4)
-        self.connect_btn = ttk.Button(token_frame, text="Connect", command=self._on_connect)
+        self.connect_btn = ttk.Button(token_frame, text="Connect", command=self._on_connect, bootstyle="primary")
         self.connect_btn.pack(side="left", padx=8)
 
         channel_frame = ttk.LabelFrame(self, text="2. Server & Voice Channel")
@@ -681,9 +817,13 @@ class App(tk.Tk):
         self.channel_combo = ttk.Combobox(channel_frame, state="readonly", width=40)
         self.channel_combo.grid(row=1, column=1, padx=8, pady=4)
 
-        self.join_btn = ttk.Button(channel_frame, text="Join Channel", command=self._on_join, state="disabled")
+        self.join_btn = ttk.Button(
+            channel_frame, text="Join Channel", command=self._on_join, state="disabled", bootstyle="primary",
+        )
         self.join_btn.grid(row=2, column=0, pady=6, padx=(8, 4), sticky="e")
-        self.leave_btn = ttk.Button(channel_frame, text="Leave Channel", command=self._on_leave, state="disabled")
+        self.leave_btn = ttk.Button(
+            channel_frame, text="Leave Channel", command=self._on_leave, state="disabled", bootstyle="secondary",
+        )
         self.leave_btn.grid(row=2, column=1, pady=6, padx=(4, 8), sticky="w")
 
         audio_frame = ttk.LabelFrame(self, text="3. Audio Source")
@@ -711,8 +851,12 @@ class App(tk.Tk):
 
         self.btn_frame = ttk.Frame(self)
         self.btn_frame.pack(fill="x", **pad)
-        self.stream_btn = ttk.Button(self.btn_frame, text="▶ Start Streaming", command=self._on_stream, state="disabled")
-        self.stop_btn = ttk.Button(self.btn_frame, text="■ Stop", command=self._on_stop, state="disabled")
+        self.stream_btn = ttk.Button(
+            self.btn_frame, text="▶ Start Streaming", command=self._on_stream, state="disabled", bootstyle="success",
+        )
+        self.stop_btn = ttk.Button(
+            self.btn_frame, text="■ Stop", command=self._on_stop, state="disabled", bootstyle="danger",
+        )
         self._layout_action_buttons(self.winfo_width())
 
         log_frame = ttk.LabelFrame(self, text="Status")
@@ -721,7 +865,13 @@ class App(tk.Tk):
         # default Ctrl+C/right-click-copy bindings work -- a disabled Text widget
         # blocks selection entirely, not just typing. _block_log_edit below is what
         # actually keeps it read-only instead.
-        self.log_text = tk.Text(log_frame, height=12, wrap="word")
+        colors = ttk.Style().colors
+        self.log_text = tk.Text(
+            log_frame, height=12, wrap="word",
+            background=colors.inputbg, foreground=colors.inputfg, insertbackground=colors.fg,
+            selectbackground=colors.selectbg, selectforeground=colors.selectfg,
+            borderwidth=0, highlightthickness=1, highlightbackground=colors.border,
+        )
         self.log_text.pack(fill="both", expand=True, padx=6, pady=6)
         self.log_text.bind("<Key>", self._block_log_edit)
         self.log_text.bind("<Control-a>", self._select_all_log)
@@ -824,7 +974,7 @@ class App(tk.Tk):
 
     def _fetch_sources(self):
         devices = list_audio_devices(self.ffmpeg_path)
-        apps, permission_denied = list_running_apps(self.audio_helper_path)
+        apps, permission_denied = list_running_apps(self.audio_helper_path, self.win_helper)
         self.after(0, self._apply_sources, devices, apps, permission_denied)
 
     def _apply_sources(self, devices, apps, permission_denied):
@@ -913,7 +1063,7 @@ class App(tk.Tk):
         self._save_current_config()
         self.controller.start_stream(
             kind, value, bitrate, self.application_var.get(), self.ffmpeg_path,
-            helper_path=self.audio_helper_path,
+            helper_path=self.audio_helper_path, win_helper=self.win_helper,
         )
 
     def _on_stop(self):

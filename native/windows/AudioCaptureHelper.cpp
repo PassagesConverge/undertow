@@ -1,10 +1,28 @@
 // Undertow per-app audio capture helper (Windows).
 //
-// Usage:
-//   AudioCaptureHelper list           -> prints {"apps":[{"id","name"}, ...]} to stdout
-//   AudioCaptureHelper capture <pid>  -> streams raw f32le/48000/stereo PCM for that process
-//                                        (and its child processes) to stdout until killed
-//                                        (the GUI terminates this process on Stop/Leave/quit).
+// Built as a DLL (undertow-audio-helper.dll) and loaded in-process by gui_app.py via
+// ctypes, rather than run as a separate helper.exe -- this keeps Undertow as a single
+// process/audio session so Windows Volume Mixer doesn't list a second, unrelated-looking
+// entry next to it. Exported C ABI (see the `extern "C"` block near the bottom):
+//
+//   char* UndertowListApps(void)
+//       -> malloc'd UTF-8 JSON: {"apps":[{"id","name"}, ...]}. Free with UndertowFreeString.
+//   void  UndertowFreeString(char* s)
+//       -> frees a string returned by this DLL.
+//   void* UndertowStartCapture(unsigned long pid, char** errorOut)
+//       -> starts process-loopback capture (pid + its child process tree) of raw
+//          f32le/48000/stereo PCM. On success returns an opaque handle. On failure returns
+//          NULL and, if errorOut is non-NULL, fills it with a malloc'd UTF-8 JSON error
+//          string ({"error":"..."}) -- same error codes the old CLI wrote to stderr
+//          (activate_failed, app_not_found, initialize_failed, etc.) -- free with
+//          UndertowFreeString.
+//   int   UndertowReadCapture(void* handle, unsigned char* buf, int bufSize)
+//       -> blocks until at least one byte of PCM is available (or the stream stops),
+//          copies up to bufSize bytes into buf, returns the byte count, or 0 once the
+//          stream has been stopped (maps directly to Python's EOF/b"").
+//   void  UndertowStopCapture(void* handle)
+//       -> stops capture, unblocks any in-progress UndertowReadCapture, and releases the
+//          handle. Call exactly once per handle returned by UndertowStartCapture.
 //
 // Requires Windows 10 build 19041 (2004) or later -- that's when WASAPI process-loopback
 // capture (ActivateAudioInterfaceAsync + VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK) shipped.
@@ -12,11 +30,10 @@
 // Recording equivalent exists for process-loopback audio on Windows.
 //
 // This is the Windows analog of native/mac/AudioCapture.swift (ScreenCaptureKit there,
-// WASAPI process loopback here). Uses Microsoft::WRL (part of the Windows SDK) for the
-// one piece of COM plumbing that actually needs it (see ActivationHandler below), but
-// otherwise stays dependency-free (no WIL, no Media Foundation) since it only needs to
-// run a simple blocking capture loop, not a full async app -- see native/windows/build.ps1
-// for how it's compiled.
+// WASAPI process loopback here; the mac side still runs as its own helper process). Uses
+// Microsoft::WRL (part of the Windows SDK) for the one piece of COM plumbing that actually
+// needs it (see ActivationHandler below), but otherwise stays dependency-free (no WIL, no
+// Media Foundation) -- see native/windows/build.ps1 for how it's compiled.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -29,14 +46,18 @@
 #include <audioclient.h>
 #include <audioclientactivationparams.h>
 
-#include <io.h>
-#include <fcntl.h>
+#include <atomic>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <cwctype>
-#include <string>
-#include <vector>
+#include <deque>
+#include <mutex>
 #include <set>
+#include <string>
+#include <thread>
+#include <vector>
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "mmdevapi.lib")
@@ -52,7 +73,19 @@ using Microsoft::WRL::RuntimeClassFlags;
 
 namespace {
 
-void writeError(const std::string& code, HRESULT hr = S_OK) {
+// ~0.5s of f32le/48000/stereo audio. Bounds memory if UndertowReadCapture's caller stalls;
+// the producer (captureLoop) blocks once this is full rather than growing unbounded, the
+// same backpressure an OS pipe gave the old subprocess/stdout design.
+constexpr size_t kRingCapacityBytes = 192000;
+
+char* dupString(const std::string& s) {
+    char* out = static_cast<char*>(malloc(s.size() + 1));
+    if (!out) return nullptr;
+    memcpy(out, s.c_str(), s.size() + 1);
+    return out;
+}
+
+std::string errorJson(const std::string& code, HRESULT hr = S_OK) {
     std::string json = "{\"error\":\"" + code;
     if (hr != S_OK) {
         char buf[24];
@@ -60,9 +93,7 @@ void writeError(const std::string& code, HRESULT hr = S_OK) {
         json += buf;
     }
     json += "\"}";
-    fputs(json.c_str(), stderr);
-    fputc('\n', stderr);
-    fflush(stderr);
+    return json;
 }
 
 std::string wideToUtf8(const std::wstring& w) {
@@ -164,7 +195,7 @@ BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lParam) {
     return TRUE;
 }
 
-void listApps() {
+std::string buildAppsJson() {
     std::vector<AppEntry> apps;
     EnumWindows(enumWindowsProc, reinterpret_cast<LPARAM>(&apps));
 
@@ -175,9 +206,7 @@ void listApps() {
                  jsonEscape(wideToUtf8(apps[i].name)) + "\"}";
     }
     json += "]}";
-    fputs(json.c_str(), stdout);
-    fputc('\n', stdout);
-    fflush(stdout);
+    return json;
 }
 
 // IActivateAudioInterfaceCompletionHandler implementation, built on Microsoft::WRL
@@ -211,21 +240,115 @@ public:
     }
 };
 
-int captureCommand(DWORD pid) {
+// Owns everything a capture session needs after UndertowStartCapture hands it off to a
+// background worker thread: the WASAPI interfaces, the two sync events, and a bounded ring
+// buffer that decouples WASAPI's ~10ms delivery cadence from however fast/slow
+// UndertowReadCapture's caller drains it.
+struct CaptureHandle {
+    IAudioClient* audioClient = nullptr;
+    IAudioCaptureClient* captureClient = nullptr;
+    HANDLE sampleEvent = nullptr;
+    HANDLE stopEvent = nullptr;
+    WAVEFORMATEX wfx{};
+    std::thread worker;
+
+    std::mutex bufMutex;
+    std::condition_variable bufCv;
+    std::deque<unsigned char> ring;
+    std::atomic<bool> stopped{false};
+};
+
+// Blocks until there's room for `len` bytes (or a stop is requested), then appends. Called
+// only from captureLoop's worker thread.
+void pushToRing(CaptureHandle* handle, const BYTE* data, size_t len) {
+    if (len > kRingCapacityBytes) len = kRingCapacityBytes;  // guard against a pathological oversized packet
+
+    std::unique_lock<std::mutex> lock(handle->bufMutex);
+    handle->bufCv.wait(lock, [&] {
+        return handle->stopped.load() || handle->ring.size() + len <= kRingCapacityBytes;
+    });
+    if (handle->stopped.load()) return;
+    handle->ring.insert(handle->ring.end(), data, data + len);
+    lock.unlock();
+    handle->bufCv.notify_all();
+}
+
+// Runs on its own thread for the lifetime of a capture session. `mtaJoinedEvent` lets
+// UndertowStartCapture's setup thread wait for this thread to join the MTA before it calls
+// its own CoUninitialize -- without that handoff there'd be a window where no thread is a
+// member of the MTA, and per COM's apartment rules that's when the MTA (and anything that
+// depends on it staying alive) could be torn down out from under the audioClient/
+// captureClient pointers this thread is about to start using.
+void captureLoop(CaptureHandle* handle, HANDLE mtaJoinedEvent) {
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (mtaJoinedEvent) SetEvent(mtaJoinedEvent);
+
+    HANDLE waitHandles[2] = {handle->sampleEvent, handle->stopEvent};
+    std::vector<BYTE> silence;
+
+    while (!handle->stopped.load()) {
+        DWORD waitResult = WaitForMultipleObjects(2, waitHandles, FALSE, 2000);
+        if (waitResult == WAIT_OBJECT_0 + 1) break;  // stopEvent
+        if (waitResult != WAIT_OBJECT_0) continue;   // timeout; loop back and re-check stopped
+
+        UINT32 framesAvailable = 0;
+        while (SUCCEEDED(handle->captureClient->GetNextPacketSize(&framesAvailable)) && framesAvailable > 0) {
+            BYTE* data = nullptr;
+            DWORD flags = 0;
+            HRESULT hrBuf = handle->captureClient->GetBuffer(&data, &framesAvailable, &flags, nullptr, nullptr);
+            if (FAILED(hrBuf)) break;
+
+            DWORD bytesAvail = framesAvailable * handle->wfx.nBlockAlign;
+            if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
+                // The data pointer isn't guaranteed valid when this flag is set -- push
+                // explicit zeros instead so downstream timing stays continuous.
+                if (silence.size() < bytesAvail) silence.resize(bytesAvail, 0);
+                pushToRing(handle, silence.data(), bytesAvail);
+            } else {
+                pushToRing(handle, data, bytesAvail);
+            }
+            handle->captureClient->ReleaseBuffer(framesAvailable);
+
+            if (handle->stopped.load()) break;
+        }
+    }
+
+    handle->audioClient->Stop();
+    handle->captureClient->Release();
+    handle->audioClient->Release();
+    if (SUCCEEDED(hr)) CoUninitialize();
+
+    handle->stopped.store(true);
+    handle->bufCv.notify_all();  // wake any UndertowReadCapture blocked waiting for data
+}
+
+}  // namespace
+
+extern "C" {
+
+__declspec(dllexport) char* UndertowListApps() {
+    return dupString(buildAppsJson());
+}
+
+__declspec(dllexport) void UndertowFreeString(char* s) {
+    free(s);
+}
+
+__declspec(dllexport) void* UndertowStartCapture(unsigned long pidValue, char** errorOut) {
+    if (errorOut) *errorOut = nullptr;
+    DWORD pid = static_cast<DWORD>(pidValue);
+
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(hr)) {
-        writeError("com_init_failed", hr);
-        return 1;
+        if (errorOut) *errorOut = dupString(errorJson("com_init_failed", hr));
+        return nullptr;
     }
 
     ComPtr<ActivationHandler> handler = Make<ActivationHandler>();
-    if (!handler) {
-        writeError("alloc_failed");
-        return 1;
-    }
-    if (!handler->completionEvent) {
-        writeError("event_create_failed");
-        return 1;
+    if (!handler || !handler->completionEvent) {
+        if (errorOut) *errorOut = dupString(errorJson(!handler ? "alloc_failed" : "event_create_failed"));
+        CoUninitialize();
+        return nullptr;
     }
 
     AUDIOCLIENT_ACTIVATION_PARAMS params = {};
@@ -242,8 +365,9 @@ int captureCommand(DWORD pid) {
     hr = ActivateAudioInterfaceAsync(
         VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient), &activateParams, handler.Get(), &asyncOp);
     if (FAILED(hr)) {
-        writeError("activate_failed", hr);
-        return 1;
+        if (errorOut) *errorOut = dupString(errorJson("activate_failed", hr));
+        CoUninitialize();
+        return nullptr;
     }
 
     WaitForSingleObject(handler->completionEvent, INFINITE);
@@ -254,17 +378,19 @@ int captureCommand(DWORD pid) {
     if (asyncOp) asyncOp->Release();
 
     if (FAILED(hr) || FAILED(activateResult) || !audioInterface) {
-        writeError("app_not_found", FAILED(hr) ? hr : activateResult);
+        if (errorOut) *errorOut = dupString(errorJson("app_not_found", FAILED(hr) ? hr : activateResult));
         if (audioInterface) audioInterface->Release();
-        return 1;
+        CoUninitialize();
+        return nullptr;
     }
 
     IAudioClient* audioClient = nullptr;
     hr = audioInterface->QueryInterface(IID_PPV_ARGS(&audioClient));
     audioInterface->Release();
     if (FAILED(hr)) {
-        writeError("no_audio_client", hr);
-        return 1;
+        if (errorOut) *errorOut = dupString(errorJson("no_audio_client", hr));
+        CoUninitialize();
+        return nullptr;
     }
 
     // Requesting float32/48000/stereo directly (matching what the mac helper emits and what
@@ -286,102 +412,110 @@ int captureCommand(DWORD pid) {
             AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
         0, 0, &wfx, nullptr);
     if (FAILED(hr)) {
-        writeError("initialize_failed", hr);
+        if (errorOut) *errorOut = dupString(errorJson("initialize_failed", hr));
         audioClient->Release();
-        return 1;
+        CoUninitialize();
+        return nullptr;
     }
 
     HANDLE sampleEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!sampleEvent) {
-        writeError("event_create_failed");
+        if (errorOut) *errorOut = dupString(errorJson("event_create_failed"));
         audioClient->Release();
-        return 1;
+        CoUninitialize();
+        return nullptr;
     }
     hr = audioClient->SetEventHandle(sampleEvent);
     if (FAILED(hr)) {
-        writeError("set_event_failed", hr);
+        if (errorOut) *errorOut = dupString(errorJson("set_event_failed", hr));
         CloseHandle(sampleEvent);
         audioClient->Release();
-        return 1;
+        CoUninitialize();
+        return nullptr;
     }
 
     IAudioCaptureClient* captureClient = nullptr;
     hr = audioClient->GetService(IID_PPV_ARGS(&captureClient));
     if (FAILED(hr)) {
-        writeError("no_capture_client", hr);
+        if (errorOut) *errorOut = dupString(errorJson("no_capture_client", hr));
         CloseHandle(sampleEvent);
         audioClient->Release();
-        return 1;
+        CoUninitialize();
+        return nullptr;
     }
 
-    // Raw PCM to stdout: must switch the CRT stream to binary mode first, or the default
-    // text-mode LF -> CRLF translation will corrupt any 0x0A byte inside the float samples.
-    _setmode(_fileno(stdout), _O_BINARY);
-
-    hr = audioClient->Start();
-    if (FAILED(hr)) {
-        writeError("start_failed", hr);
+    HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!stopEvent) {
+        if (errorOut) *errorOut = dupString(errorJson("event_create_failed"));
         captureClient->Release();
         CloseHandle(sampleEvent);
         audioClient->Release();
-        return 1;
+        CoUninitialize();
+        return nullptr;
     }
 
-    std::vector<BYTE> silence;
-
-    for (;;) {
-        DWORD waitResult = WaitForSingleObject(sampleEvent, 2000);
-        if (waitResult != WAIT_OBJECT_0) continue;
-
-        UINT32 framesAvailable = 0;
-        while (SUCCEEDED(captureClient->GetNextPacketSize(&framesAvailable)) && framesAvailable > 0) {
-            BYTE* data = nullptr;
-            DWORD flags = 0;
-            hr = captureClient->GetBuffer(&data, &framesAvailable, &flags, nullptr, nullptr);
-            if (FAILED(hr)) break;
-
-            DWORD bytesToWrite = framesAvailable * wfx.nBlockAlign;
-            if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
-                // The data pointer isn't guaranteed valid when this flag is set -- write
-                // explicit zeros instead so downstream timing stays continuous.
-                if (silence.size() < bytesToWrite) silence.resize(bytesToWrite, 0);
-                fwrite(silence.data(), 1, bytesToWrite, stdout);
-            } else {
-                fwrite(data, 1, bytesToWrite, stdout);
-            }
-            fflush(stdout);
-
-            captureClient->ReleaseBuffer(framesAvailable);
-        }
+    hr = audioClient->Start();
+    if (FAILED(hr)) {
+        if (errorOut) *errorOut = dupString(errorJson("start_failed", hr));
+        captureClient->Release();
+        CloseHandle(stopEvent);
+        CloseHandle(sampleEvent);
+        audioClient->Release();
+        CoUninitialize();
+        return nullptr;
     }
+
+    auto* handle = new CaptureHandle();
+    handle->audioClient = audioClient;
+    handle->captureClient = captureClient;
+    handle->sampleEvent = sampleEvent;
+    handle->stopEvent = stopEvent;
+    handle->wfx = wfx;
+
+    // See captureLoop's comment: wait for the worker thread to join the MTA before this
+    // thread leaves it, so the process is never briefly without an MTA member.
+    HANDLE mtaJoinedEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    handle->worker = std::thread(captureLoop, handle, mtaJoinedEvent);
+    if (mtaJoinedEvent) {
+        WaitForSingleObject(mtaJoinedEvent, INFINITE);
+        CloseHandle(mtaJoinedEvent);
+    }
+
+    CoUninitialize();
+    return handle;
 }
 
-}  // namespace
+__declspec(dllexport) int UndertowReadCapture(void* h, unsigned char* buf, int bufSize) {
+    if (!h || !buf || bufSize <= 0) return 0;
+    auto* handle = static_cast<CaptureHandle*>(h);
 
-int wmain(int argc, wchar_t* argv[]) {
-    if (argc < 2) {
-        fwprintf(stderr, L"Usage: AudioCaptureHelper list | capture <pid>\n");
-        return 1;
-    }
+    std::unique_lock<std::mutex> lock(handle->bufMutex);
+    handle->bufCv.wait(lock, [&] { return !handle->ring.empty() || handle->stopped.load(); });
+    if (handle->ring.empty()) return 0;  // stopped with nothing left buffered
 
-    std::wstring command = argv[1];
-    if (command == L"list") {
-        listApps();
-        return 0;
+    int n = 0;
+    while (n < bufSize && !handle->ring.empty()) {
+        buf[n++] = handle->ring.front();
+        handle->ring.pop_front();
     }
-    if (command == L"capture") {
-        if (argc < 3) {
-            writeError("missing_pid");
-            return 1;
-        }
-        DWORD pid = wcstoul(argv[2], nullptr, 10);
-        if (pid == 0) {
-            writeError("invalid_pid");
-            return 1;
-        }
-        return captureCommand(pid);
-    }
-
-    writeError("unknown_command");
-    return 1;
+    lock.unlock();
+    handle->bufCv.notify_all();  // wake a producer blocked waiting for room
+    return n;
 }
+
+__declspec(dllexport) void UndertowStopCapture(void* h) {
+    if (!h) return;
+    auto* handle = static_cast<CaptureHandle*>(h);
+
+    handle->stopped.store(true);
+    SetEvent(handle->stopEvent);
+    handle->bufCv.notify_all();
+
+    if (handle->worker.joinable()) handle->worker.join();
+
+    CloseHandle(handle->stopEvent);
+    CloseHandle(handle->sampleEvent);
+    delete handle;
+}
+
+}  // extern "C"
