@@ -142,6 +142,11 @@ paste your bot token, pick your server/channel/audio device from dropdowns, clic
 Stream. FFmpeg is bundled inside the packaged app itself — someone using the built
 app never installs FFmpeg or touches a terminal.
 
+On both platforms, the audio source dropdown also lists running apps directly (e.g.
+"App: Spotify") — no virtual audio cable needed for those, via a small bundled native
+helper: ScreenCaptureKit on mac (`native/mac/AudioCapture.swift`) and WASAPI process-loopback
+capture on Windows (`native/windows/AudioCaptureHelper.cpp`, requires Windows 10 build 19041+).
+
 ### Getting a built app without needing a Windows machine
 
 `.github/workflows/build.yml` builds both platforms in the cloud using GitHub Actions:
@@ -170,15 +175,25 @@ pyinstaller --windowed --name "Undertow" \
   --add-data "resources/icon.png:resources" gui_app.py
 
 # Windows (run this ON a Windows machine — PyInstaller doesn't cross-compile):
+# First build the per-app audio capture helper from a Developer PowerShell for VS
+# (needs cl.exe on PATH):
+native/windows/build.ps1
+
 pyinstaller --windowed --onefile --name "Undertow" ^
   --icon "resources/icon.ico" ^
   --add-binary "resources/ffmpeg-win.exe;resources" ^
+  --add-binary "resources/undertow-audio-helper.exe;resources" ^
   --add-data "resources/icon.png;resources" gui_app.py
 ```
 
 The output lands in `dist/`.
 
 ### What the end user actually has to do
+
+If they're fine picking the target app directly from the "App: ..." entries in the source
+dropdown, steps 1-2 below aren't needed — just step 3. The virtual audio driver is only
+required for the "Device: ..." entries (e.g. capturing your whole system output, or an app
+that doesn't expose its own top-level window).
 
 1. Install the virtual audio driver **once** — this still needs its own installer,
    there's no way around a system audio driver requiring one:
@@ -199,6 +214,11 @@ No Python, no FFmpeg install, no terminal.
   to non-technical people who'd otherwise bail at the warning screen.
 - One bot token per running app instance — if multiple people want to run their own
   copy simultaneously, each needs their own bot application/token.
+- The Windows per-app capture helper (`native/windows/AudioCaptureHelper.cpp`) is new and has
+  only been validated by reading it back against Microsoft's own WASAPI process-loopback
+  sample — it's never been run against a real app on real Windows audio hardware. If picking
+  an "App: ..." source doesn't work, fall back to a "Device: ..." source (VB-Cable) and report
+  what broke.
 - This hasn't been run end-to-end in this environment (no GUI/display or package
   registry access here), so test the GitHub Actions build before relying on it.
 

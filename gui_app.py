@@ -81,7 +81,7 @@ Set that output to **CABLE Input (VB-Audio Virtual Cable)**.
     ("4. Use Undertow", """\
 1. Paste your bot token into the **Bot Token** field and click **Connect**.
 2. Pick your **Server** and **Channel** from the dropdowns, then click **Join Channel**.
-3. Pick your audio source from the dropdown (click **Refresh** if you don't see it yet). This lists both virtual devices (e.g. "Device: BlackHole 2ch" or "Device: CABLE Output") and, on macOS, running apps you can capture directly (e.g. "App: Spotify") — no virtual device needed for those. The first time you pick an app, macOS will ask you to grant Screen Recording permission (this is how it gates per-app audio capture); approve it, then try again.
+3. Pick your audio source from the dropdown (click **Refresh** if you don't see it yet). This lists both virtual devices (e.g. "Device: BlackHole 2ch" or "Device: CABLE Output") and running apps you can capture directly (e.g. "App: Spotify") — no virtual device needed for those. On macOS, the first time you pick an app, macOS will ask you to grant Screen Recording permission (this is how it gates per-app audio capture); approve it, then try again. Windows has no equivalent permission prompt.
 4. Click **Start Streaming**. Click **Stop** or **Leave Channel** when you're done.
 
 Your bot token and settings are remembered automatically for next time.
@@ -106,10 +106,11 @@ def get_ffmpeg_path() -> str:
 
 
 def get_audio_helper_path() -> str | None:
-    """Path to the per-app audio capture helper. macOS only for now."""
-    if PLATFORM != "mac":
-        return None
-    bundled = resource_path(os.path.join("resources", "undertow-audio-helper"))
+    """Path to the per-app audio capture helper (ScreenCaptureKit on mac, WASAPI process
+    loopback on Windows -- see native/mac/AudioCapture.swift and
+    native/windows/AudioCaptureHelper.cpp)."""
+    bundled_name = "undertow-audio-helper" if PLATFORM == "mac" else "undertow-audio-helper.exe"
+    bundled = resource_path(os.path.join("resources", bundled_name))
     return bundled if os.path.exists(bundled) else None
 
 
@@ -176,7 +177,8 @@ def list_audio_devices(ffmpeg_path: str):
 
 
 # --------------------------------------------------------------------------
-# Per-app audio source discovery via the native ScreenCaptureKit helper (mac)
+# Per-app audio source discovery via the native per-platform helper: bundle ID + macOS
+# ScreenCaptureKit on mac, process ID + Windows WASAPI process loopback on Windows.
 # --------------------------------------------------------------------------
 SCREEN_RECORDING_SETTINGS_URL = (
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
@@ -184,7 +186,8 @@ SCREEN_RECORDING_SETTINGS_URL = (
 
 
 def list_running_apps(helper_path: str | None):
-    """Returns (apps, permission_denied). apps is [(bundle_id, name), ...]."""
+    """Returns (apps, permission_denied). apps is [(id, name), ...] -- id is a bundle ID
+    on mac, a process ID (as a string) on Windows."""
     if not helper_path:
         return [], False
     try:
@@ -198,7 +201,7 @@ def list_running_apps(helper_path: str | None):
                 err = {}
             return [], err.get("error") == "screen_recording_permission_required"
         data = json.loads(result.stdout)
-        apps = [(a["bundleId"], a["name"]) for a in data.get("apps", [])]
+        apps = [(a.get("bundleId") or a["id"], a["name"]) for a in data.get("apps", [])]
         apps.sort(key=lambda a: a[1].lower())
         return apps, False
     except Exception as e:
