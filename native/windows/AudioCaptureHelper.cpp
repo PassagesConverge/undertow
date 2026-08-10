@@ -18,6 +18,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <objbase.h>  // IMarshal, CoCreateFreeThreadedMarshaler
 #include <mmreg.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -169,10 +170,27 @@ void listApps() {
 
 // Minimal IActivateAudioInterfaceCompletionHandler implementation (no WIL): just enough
 // to unblock a WaitForSingleObject once ActivateAudioInterfaceAsync's callback fires.
+//
+// Also implements IMarshal by aggregating CoCreateFreeThreadedMarshaler's marshaler:
+// ActivateAudioInterfaceAsync's completion callback can fire on a different COM
+// apartment/thread than the one that created this handler, and without free-threaded
+// marshaling support the call fails immediately with E_ILLEGAL_METHOD_CALL (0x8000000E)
+// -- this is exactly what WIL's FtmBase gives the Microsoft sample for free; since this
+// helper deliberately skips WIL, it has to be wired up by hand here instead.
 class ActivationHandler : public IActivateAudioInterfaceCompletionHandler {
 public:
-    ActivationHandler() : refCount_(1) {
+    ActivationHandler() : refCount_(1), marshaler_(nullptr) {
         completionEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    }
+
+    ~ActivationHandler() {
+        if (marshaler_) marshaler_->Release();
+        if (completionEvent) CloseHandle(completionEvent);
+    }
+
+    HRESULT Initialize() {
+        return CoCreateFreeThreadedMarshaler(
+            static_cast<IActivateAudioInterfaceCompletionHandler*>(this), &marshaler_);
     }
 
     HANDLE completionEvent;
@@ -184,6 +202,9 @@ public:
             AddRef();
             return S_OK;
         }
+        if (riid == __uuidof(IMarshal) && marshaler_) {
+            return marshaler_->QueryInterface(riid, ppv);
+        }
         *ppv = nullptr;
         return E_NOINTERFACE;
     }
@@ -192,10 +213,7 @@ public:
     }
     ULONG STDMETHODCALLTYPE Release() override {
         LONG r = InterlockedDecrement(&refCount_);
-        if (r == 0) {
-            if (completionEvent) CloseHandle(completionEvent);
-            delete this;
-        }
+        if (r == 0) delete this;
         return static_cast<ULONG>(r);
     }
 
@@ -207,6 +225,7 @@ public:
 
 private:
     LONG refCount_;
+    IUnknown* marshaler_;
 };
 
 int captureCommand(DWORD pid) {
@@ -219,6 +238,12 @@ int captureCommand(DWORD pid) {
     ActivationHandler* handler = new ActivationHandler();
     if (!handler->completionEvent) {
         writeError("event_create_failed");
+        handler->Release();
+        return 1;
+    }
+    hr = handler->Initialize();
+    if (FAILED(hr)) {
+        writeError("marshaler_init_failed", hr);
         handler->Release();
         return 1;
     }
