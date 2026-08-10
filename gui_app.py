@@ -60,37 +60,28 @@ INSTRUCTIONS_PAGES = [
 8. Under **Bot Permissions**, check: Connect, Speak, View Channels.
 9. Copy the generated URL at the bottom, open it in your browser, choose the server you want the bot to join, and click **Authorize**.
 """),
-    ("2. Audio Driver", """\
-This lets your computer route a program's audio into this app instead of your speakers. It's a one-time setup.
-
-## macOS — BlackHole
-1. Download BlackHole 2ch from `existential.audio/blackhole`.
-2. Run the installer package.
-3. Open **Audio MIDI Setup** (search for it with Spotlight).
-4. Click the **+** button (bottom left) → **Create Multi-Output Device**.
-5. Check both your normal speakers/headphones AND **BlackHole 2ch**. This lets you keep hearing the audio yourself while it's also sent to the bot.
-
-## Windows — VB-Cable
-1. Download VB-Cable from `vb-audio.com/Cable`.
-2. Run the installer.
-3. No further one-time setup needed — you'll pick it as an output on the next page.
-"""),
-    ("3. Route Audio", """\
-1. Open Windows Sound settings or macOS Sound settings (or the app's own audio output setting, e.g. Spotify, a game, a media player).
-
-## macOS
-Set that output to the **Multi-Output Device** you made on the previous page (or **BlackHole 2ch** directly if you don't need to hear it yourself).
-
-## Windows
-Set that output to **CABLE Input (VB-Audio Virtual Cable)**.
-"""),
-    ("4. Use Undertow", """\
+    ("2. Use Undertow", """\
 1. Paste your bot token into the **Bot Token** field and click **Connect**.
 2. Pick your **Server** and **Channel** from the dropdowns, then click **Join Channel**.
-3. Pick your audio source from the dropdown (click **Refresh** if you don't see it yet). This lists both virtual devices (e.g. "Device: BlackHole 2ch" or "Device: CABLE Output") and running apps you can capture directly (e.g. "App: Spotify") — no virtual device needed for those. On macOS, the first time you pick an app, macOS will ask you to grant Screen Recording permission (this is how it gates per-app audio capture); approve it, then try again. Windows has no equivalent permission prompt.
+3. Pick your audio source from the dropdown (click **Refresh** if you don't see it yet). For most cases, pick an **App: ...** entry (e.g. "App: Spotify") — this captures that program's audio directly, no extra setup needed. On macOS, the first time you pick an app, macOS will ask you to grant Screen Recording permission (this is how it gates per-app audio capture); approve it, then try again. Windows has no equivalent permission prompt.
 4. Click **Start Streaming**. Click **Stop** or **Leave Channel** when you're done.
 
 Your bot token and settings are remembered automatically for next time.
+
+By default you'll hear the app both locally and through Discord. See the next page if you'd rather only hear it through Discord.
+"""),
+    ("3. Discord-Only Audio (optional)", """\
+Picking an **App: ...** source captures a program's audio without touching how — or whether — it plays locally, so by default you hear it twice: once from your speakers, once through Discord. To hear it in Discord only, that app's audio has to be routed somewhere other than your speakers. Muting it instead won't work: that also silences what Undertow captures, since there'd be nothing left to capture.
+
+## Windows
+Windows has a built-in per-app **output device** picker (separate from mute) that makes this possible:
+1. Download and install VB-Cable from `vb-audio.com/Cable` (one-time setup — installs a virtual audio device).
+2. Open **Settings → System → Sound → Volume mixer**.
+3. Find the app in the list and change its **output device** from your speakers/headphones to **CABLE Input (VB-Audio Virtual Cable)**.
+4. Keep using the same **App: ...** source in Undertow — nothing to change there. The app now plays only to the virtual cable, so you won't hear it locally, but Undertow still captures and streams it normally.
+
+## macOS
+macOS has no built-in equivalent — there's no system setting to route just one app's audio elsewhere. Options are a third-party per-app audio router (e.g. Rogue Amoeba's SoundSource, paid), or routing your **entire** system output away from your speakers, which silences everything locally, not just the one app.
 """),
 ]
 

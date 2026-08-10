@@ -190,19 +190,31 @@ The output lands in `dist/`.
 
 ### What the end user actually has to do
 
-If they're fine picking the target app directly from the "App: ..." entries in the source
-dropdown, steps 1-2 below aren't needed — just step 3. The virtual audio driver is only
-required for the "Device: ..." entries (e.g. capturing your whole system output, or an app
-that doesn't expose its own top-level window).
+1. Open the downloaded app, paste the bot token, pick server/channel.
+2. Pick an "App: ..." source (e.g. "App: Spotify") — captures that program's audio
+   directly, no driver install needed. Click Stream.
 
-1. Install the virtual audio driver **once** — this still needs its own installer,
-   there's no way around a system audio driver requiring one:
-   - Mac: download and run the BlackHole 2ch `.pkg` from https://existential.audio/blackhole/
-   - Windows: download and run the VB-Cable installer from https://vb-audio.com/Cable/
-2. Set the app whose sound they want to stream to output to BlackHole/VB-Cable.
-3. Open the downloaded app, paste the bot token, pick server/channel/device, click Stream.
+No Python, no FFmpeg install, no terminal, no virtual audio driver.
 
-No Python, no FFmpeg install, no terminal.
+A virtual audio driver (VB-Cable on Windows) is only needed for the "Device: ..."
+entries — e.g. capturing the whole system output, or the optional trick below for
+hearing an app in Discord only instead of twice.
+
+### Hearing it in Discord only (optional)
+
+Picking an "App: ..." source taps a program's audio without touching how — or whether —
+it plays locally, so by default the user hears it twice: once locally, once through
+Discord. Muting the app won't fix this: that also silences what gets captured, since
+there'd be nothing left to tap. The only way to hear it in Discord only is to route that
+app's audio somewhere other than the speakers.
+
+- **Windows**: has a native per-app *output device* picker (Settings → System → Sound →
+  Volume mixer), separate from mute. Install VB-Cable, then set the app's output device
+  to "CABLE Input (VB-Audio Virtual Cable)" — it keeps playing normally as far as
+  Undertow's "App: ..." capture is concerned, it just no longer reaches the speakers.
+- **macOS**: has no built-in equivalent. Options are a third-party per-app audio router
+  (e.g. Rogue Amoeba's SoundSource, paid) or routing the *entire* system output away from
+  the speakers, which silences everything locally, not just the one app.
 
 ### Honest caveats
 
@@ -214,13 +226,9 @@ No Python, no FFmpeg install, no terminal.
   to non-technical people who'd otherwise bail at the warning screen.
 - One bot token per running app instance — if multiple people want to run their own
   copy simultaneously, each needs their own bot application/token.
-- The Windows per-app capture helper (`native/windows/AudioCaptureHelper.cpp`) is new and has
-  only been validated by reading it back against Microsoft's own WASAPI process-loopback
-  sample — it's never been run against a real app on real Windows audio hardware. If picking
-  an "App: ..." source doesn't work, fall back to a "Device: ..." source (VB-Cable) and report
-  what broke.
-- This hasn't been run end-to-end in this environment (no GUI/display or package
-  registry access here), so test the GitHub Actions build before relying on it.
+- The Windows per-app capture helper (`native/windows/AudioCaptureHelper.cpp`) has been
+  confirmed working against a real app on real Windows hardware via a GitHub Actions build.
+  If picking an "App: ..." source ever fails, a "Device: ..." source (VB-Cable) is the fallback.
 
 ## Notes & troubleshooting
 
