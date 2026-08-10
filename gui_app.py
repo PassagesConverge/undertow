@@ -775,14 +775,18 @@ class App(ttk.Window):
             self.after(200, self._on_connect)
 
     def _set_window_icon(self):
-        # On Windows, ttkbootstrap's Window sets its own default icon via wm_iconbitmap()
-        # (the native Win32 icon that the title bar, taskbar, and Volume Mixer read),
-        # not iconphoto() -- so iconphoto() alone doesn't reliably override it here the
-        # way it does on mac. iconbitmap() with a real .ico is what actually sticks.
+        # On Windows (specifically the PyInstaller --onefile packaged .exe -- the
+        # taskbar button is fine either way since Explorer falls back to the .exe's own
+        # embedded icon resource for that), setting iconbitmap() once immediately at
+        # startup doesn't reliably stick to the title bar / audio-session icon slot the
+        # window manager actually reads -- something about the window not being fully
+        # mapped yet loses it. Re-applying once after the window has been mapped/painted
+        # (via after()) is what makes it stick.
         if PLATFORM == "windows":
             ico_path = resource_path(os.path.join("resources", "icon.ico"))
             if os.path.exists(ico_path):
-                self.iconbitmap(ico_path)
+                self.iconbitmap(default=ico_path)
+                self.after(250, lambda: self.iconbitmap(default=ico_path))
                 return
 
         icon_path = resource_path(os.path.join("resources", "icon.png"))
