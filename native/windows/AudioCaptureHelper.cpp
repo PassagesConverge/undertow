@@ -12,13 +12,18 @@
 // Recording equivalent exists for process-loopback audio on Windows.
 //
 // This is the Windows analog of native/mac/AudioCapture.swift (ScreenCaptureKit there,
-// WASAPI process loopback here), kept deliberately dependency-free (no WIL, no Media
-// Foundation) since it only needs to run a simple blocking capture loop, not a full async
-// app -- see native/windows/build.ps1 for how it's compiled.
+// WASAPI process loopback here). Uses Microsoft::WRL (part of the Windows SDK) for the
+// one piece of COM plumbing that actually needs it (see ActivationHandler below), but
+// otherwise stays dependency-free (no WIL, no Media Foundation) since it only needs to
+// run a simple blocking capture loop, not a full async app -- see native/windows/build.ps1
+// for how it's compiled.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <objbase.h>  // IMarshal, CoCreateFreeThreadedMarshaler
+#include <objbase.h>
+#include <wrl/client.h>
+#include <wrl/implements.h>
+#include <wrl/ftm.h>  // FtmBase -- part of the Windows SDK itself, not a WIL/NuGet dependency
 #include <mmreg.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -37,6 +42,13 @@
 #pragma comment(lib, "mmdevapi.lib")
 #pragma comment(lib, "uuid.lib")
 #pragma comment(lib, "user32.lib")
+
+using Microsoft::WRL::ClassicCom;
+using Microsoft::WRL::ComPtr;
+using Microsoft::WRL::FtmBase;
+using Microsoft::WRL::Make;
+using Microsoft::WRL::RuntimeClass;
+using Microsoft::WRL::RuntimeClassFlags;
 
 namespace {
 
@@ -168,64 +180,35 @@ void listApps() {
     fflush(stdout);
 }
 
-// Minimal IActivateAudioInterfaceCompletionHandler implementation (no WIL): just enough
-// to unblock a WaitForSingleObject once ActivateAudioInterfaceAsync's callback fires.
-//
-// Also implements IMarshal by aggregating CoCreateFreeThreadedMarshaler's marshaler:
+// IActivateAudioInterfaceCompletionHandler implementation, built on Microsoft::WRL
+// (RuntimeClass + FtmBase) rather than a hand-rolled IUnknown -- ships as part of the
+// Windows SDK itself (<wrl/*.h>, no WIL/NuGet dependency needed), and is the exact
+// mechanism both Microsoft's own official sample and real shipped implementations (e.g.
+// OBS's win-capture-audio plugin) use here. FtmBase matters because
 // ActivateAudioInterfaceAsync's completion callback can fire on a different COM
-// apartment/thread than the one that created this handler, and without free-threaded
-// marshaling support the call fails immediately with E_ILLEGAL_METHOD_CALL (0x8000000E)
-// -- this is exactly what WIL's FtmBase gives the Microsoft sample for free; since this
-// helper deliberately skips WIL, it has to be wired up by hand here instead.
-class ActivationHandler : public IActivateAudioInterfaceCompletionHandler {
+// apartment/thread than the one that created this handler; without free-threaded
+// marshaling support the call fails immediately with E_ILLEGAL_METHOD_CALL (0x8000000E).
+// A hand-rolled IMarshal aggregation (CoCreateFreeThreadedMarshaler) was tried first and
+// still hit the same error, so this defers to the proven WRL/FtmBase implementation
+// instead of a second-guessed reimplementation of it.
+class ActivationHandler
+    : public RuntimeClass<RuntimeClassFlags<ClassicCom>, FtmBase, IActivateAudioInterfaceCompletionHandler> {
 public:
-    ActivationHandler() : refCount_(1), marshaler_(nullptr) {
+    ActivationHandler() {
         completionEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     }
 
     ~ActivationHandler() {
-        if (marshaler_) marshaler_->Release();
         if (completionEvent) CloseHandle(completionEvent);
     }
 
-    HRESULT Initialize() {
-        return CoCreateFreeThreadedMarshaler(
-            static_cast<IActivateAudioInterfaceCompletionHandler*>(this), &marshaler_);
-    }
-
     HANDLE completionEvent;
-
-    // IUnknown
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (riid == __uuidof(IUnknown) || riid == __uuidof(IActivateAudioInterfaceCompletionHandler)) {
-            *ppv = static_cast<IActivateAudioInterfaceCompletionHandler*>(this);
-            AddRef();
-            return S_OK;
-        }
-        if (riid == __uuidof(IMarshal) && marshaler_) {
-            return marshaler_->QueryInterface(riid, ppv);
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override {
-        return static_cast<ULONG>(InterlockedIncrement(&refCount_));
-    }
-    ULONG STDMETHODCALLTYPE Release() override {
-        LONG r = InterlockedDecrement(&refCount_);
-        if (r == 0) delete this;
-        return static_cast<ULONG>(r);
-    }
 
     // IActivateAudioInterfaceCompletionHandler
     HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation*) override {
         SetEvent(completionEvent);
         return S_OK;
     }
-
-private:
-    LONG refCount_;
-    IUnknown* marshaler_;
 };
 
 int captureCommand(DWORD pid) {
@@ -235,16 +218,13 @@ int captureCommand(DWORD pid) {
         return 1;
     }
 
-    ActivationHandler* handler = new ActivationHandler();
-    if (!handler->completionEvent) {
-        writeError("event_create_failed");
-        handler->Release();
+    ComPtr<ActivationHandler> handler = Make<ActivationHandler>();
+    if (!handler) {
+        writeError("alloc_failed");
         return 1;
     }
-    hr = handler->Initialize();
-    if (FAILED(hr)) {
-        writeError("marshaler_init_failed", hr);
-        handler->Release();
+    if (!handler->completionEvent) {
+        writeError("event_create_failed");
         return 1;
     }
 
@@ -260,10 +240,9 @@ int captureCommand(DWORD pid) {
 
     IActivateAudioInterfaceAsyncOperation* asyncOp = nullptr;
     hr = ActivateAudioInterfaceAsync(
-        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient), &activateParams, handler, &asyncOp);
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient), &activateParams, handler.Get(), &asyncOp);
     if (FAILED(hr)) {
         writeError("activate_failed", hr);
-        handler->Release();
         return 1;
     }
 
@@ -273,7 +252,6 @@ int captureCommand(DWORD pid) {
     IUnknown* audioInterface = nullptr;
     hr = asyncOp->GetActivateResult(&activateResult, &audioInterface);
     if (asyncOp) asyncOp->Release();
-    handler->Release();
 
     if (FAILED(hr) || FAILED(activateResult) || !audioInterface) {
         writeError("app_not_found", FAILED(hr) ? hr : activateResult);
