@@ -741,10 +741,10 @@ class App(ttk.Window):
     def __init__(self):
         super().__init__(themename=THEME)
         self.title("Undertow")
-        self._set_window_icon()
         self.geometry("700x560")
         self.minsize(620, 560)
         self.resizable(True, True)
+        self._set_window_icon()
 
         self.log_queue = queue.Queue()
         self.state_queue = queue.Queue()
@@ -775,24 +775,70 @@ class App(ttk.Window):
             self.after(200, self._on_connect)
 
     def _set_window_icon(self):
-        # On Windows (specifically the PyInstaller --onefile packaged .exe -- the
-        # taskbar button is fine either way since Explorer falls back to the .exe's own
-        # embedded icon resource for that), setting iconbitmap() once immediately at
-        # startup doesn't reliably stick to the title bar / audio-session icon slot the
-        # window manager actually reads -- something about the window not being fully
-        # mapped yet loses it. Re-applying once after the window has been mapped/painted
-        # (via after()) is what makes it stick.
         if PLATFORM == "windows":
             ico_path = resource_path(os.path.join("resources", "icon.ico"))
             if os.path.exists(ico_path):
                 self.iconbitmap(default=ico_path)
-                self.after(250, lambda: self.iconbitmap(default=ico_path))
+                self._apply_windows_titlebar_icon(ico_path)
                 return
 
         icon_path = resource_path(os.path.join("resources", "icon.png"))
         if os.path.exists(icon_path):
             self._icon_image = tk.PhotoImage(file=icon_path)
             self.iconphoto(True, self._icon_image)
+
+    def _apply_windows_titlebar_icon(self, ico_path: str):
+        """Tk's iconbitmap() on Windows only swaps the icon on the shared Tk window
+        *class* (via SetClassLongPtr), not this specific window instance -- and in
+        practice the small (title bar/taskbar/Volume Mixer) variant it builds
+        internally sometimes comes back null even when the large one succeeds
+        (verified over ctypes via GetClassLongPtr/WM_GETICON). Loading the icon
+        ourselves via LoadImageW and pushing it directly with WM_SETICON sidesteps
+        Tk's icon handling entirely and reliably shows up everywhere, since the title
+        bar, taskbar, and Volume Mixer all read the same per-window icon.
+        """
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.SendMessageW.restype = ctypes.c_void_p
+        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+
+        GA_ROOT = 2
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x00000010
+        WM_SETICON = 0x80
+        ICON_SMALL = 0
+        ICON_BIG = 1
+        SM_CXSMICON, SM_CYSMICON = 49, 50
+        SM_CXICON, SM_CYICON = 11, 12
+
+        cx_small = user32.GetSystemMetrics(SM_CXSMICON)
+        cy_small = user32.GetSystemMetrics(SM_CYSMICON)
+        cx_big = user32.GetSystemMetrics(SM_CXICON)
+        cy_big = user32.GetSystemMetrics(SM_CYICON)
+
+        # Kept alive on self -- WM_SETICON just stores the handle, it doesn't take
+        # ownership of a copy, so the icon needs to outlive this call.
+        self._win_hicon_small = user32.LoadImageW(
+            None, ico_path, IMAGE_ICON, cx_small, cy_small, LR_LOADFROMFILE)
+        self._win_hicon_big = user32.LoadImageW(
+            None, ico_path, IMAGE_ICON, cx_big, cy_big, LR_LOADFROMFILE)
+
+        self.update()
+        hwnd = user32.GetAncestor(self.winfo_id(), GA_ROOT)
+        if not hwnd:
+            return
+        if self._win_hicon_small:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, self._win_hicon_small)
+        if self._win_hicon_big:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, self._win_hicon_big)
 
     # -- UI construction -----------------------------------------------
     def _build_ui(self):
