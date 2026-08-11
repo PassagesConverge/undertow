@@ -25,6 +25,33 @@ import ttkbootstrap as ttk
 LIGHT_THEME = "flatly"
 DARK_THEME = "darkly"
 
+
+def fix_combobox_arrow_centering():
+    """ttkbootstrap 1.20.x's TCombobox layout sticks the down-arrow to the bottom of
+    the field (Combobox.downarrow sticky="s") as a side effect of a Python-3.13
+    arrow-rendering workaround it added (see create_combobox_style/
+    create_simple_arrow_assets in ttkbootstrap/style.py) -- the arrow should be
+    vertically centered, not bottom-anchored. This walks the live layout and clears
+    that stray sticky so the (small, fixed-size) arrow image centers in its cell
+    instead. The TCombobox style is built lazily on first Combobox use and rebuilt
+    from scratch on every theme_use() call, so this must be called again after both.
+    """
+    style = ttk.Style()
+
+    def strip_downarrow_sticky(layout):
+        fixed = []
+        for element, opts in layout:
+            opts = dict(opts)
+            if element.endswith("downarrow"):
+                opts["sticky"] = ""
+            if "children" in opts:
+                opts["children"] = strip_downarrow_sticky(opts["children"])
+            fixed.append((element, opts))
+        return fixed
+
+    style.layout("TCombobox", strip_downarrow_sticky(style.layout("TCombobox")))
+
+
 PLATFORM = "mac" if sys.platform == "darwin" else "windows"
 CONFIG_DIR = Path.home() / ".undertow"
 CONFIG_FILE = CONFIG_DIR / "config.json"
@@ -802,6 +829,8 @@ class App(ttk.Window):
         self.minsize(620, 560)
         self.resizable(True, True)
         self._set_window_icon()
+        if PLATFORM == "windows":
+            self._set_windows_titlebar_dark_mode(self.dark_mode)
 
         self.log_queue = queue.Queue()
         self.state_queue = queue.Queue()
@@ -820,6 +849,7 @@ class App(ttk.Window):
         self._permission_prompt_shown = False
 
         self._build_ui()
+        fix_combobox_arrow_centering()
         self.bind("<Configure>", self._on_window_resize)
         self.after(150, self._poll_queues)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -1025,9 +1055,51 @@ class App(ttk.Window):
     def _set_dark_mode(self, dark: bool):
         self.dark_mode = dark
         ttk.Style().theme_use(DARK_THEME if dark else LIGHT_THEME)
+        fix_combobox_arrow_centering()
         self._recolor_log_text()
+        if PLATFORM == "windows":
+            self._set_windows_titlebar_dark_mode(dark)
         self.config_data["dark_mode"] = dark
         save_config(self.config_data)
+
+    def _set_windows_titlebar_dark_mode(self, dark: bool):
+        """Colors the native Windows title bar via DWM -- ttk theming only affects the
+        client area, not this OS-drawn chrome."""
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+        GA_ROOT = 2
+
+        self.update_idletasks()
+        hwnd = user32.GetAncestor(self.winfo_id(), GA_ROOT)
+        if not hwnd:
+            return
+
+        DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+        DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19  # pre-Windows 10 20H1
+        value = ctypes.c_int(1 if dark else 0)
+        for attr in (DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD):
+            result = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, attr, ctypes.byref(value), ctypes.sizeof(value))
+            if result == 0:
+                break
+
+        # DWM doesn't repaint an already-visible title bar just because the attribute
+        # changed -- SWP_FRAMECHANGED forces it to, without actually moving/resizing.
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+        ]
+        SWP_NOMOVE = 0x0002
+        SWP_NOSIZE = 0x0001
+        SWP_NOZORDER = 0x0004
+        SWP_FRAMECHANGED = 0x0020
+        user32.SetWindowPos(
+            hwnd, None, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+        )
 
     def _show_instructions(self):
         show_on_startup = self.config_data.get("show_instructions_on_startup", True)
