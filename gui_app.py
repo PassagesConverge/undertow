@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import messagebox
 
@@ -54,9 +55,10 @@ DISCORD_BITRATES = ["64", "96", "128", "256", "384"]
 #   "" (blank line)  -> paragraph spacing
 #   **bold**         -> inline bold
 #   `code`           -> inline monospace, used for things to type/click
+#   [text](url)      -> clickable link, opens url in the default browser
 INSTRUCTIONS_PAGES = [
     ("1. Discord Bot", """\
-1. Go to `discord.com/developers/applications` in your browser and log in.
+1. Go to [discord.com/developers/applications](https://discord.com/developers/applications) in your browser and log in.
 2. Click **New Application**, give it any name (e.g. "My Audio Bot"), and create it.
 3. In the left sidebar, click **Bot**.
 4. Click **Reset Token**, then copy the token that appears. **Keep this secret** — anyone with it can control your bot. Paste it into the **Bot Token** field in Undertow (page 4, "Use Undertow").
@@ -81,7 +83,7 @@ Picking an **App: ...** source captures a program's audio without touching how �
 
 ## Windows
 Windows has a built-in per-app **output device** picker (separate from mute) that makes this possible:
-1. Download and install VB-Cable from `vb-audio.com/Cable` (one-time setup — installs a virtual audio device).
+1. Download and install VB-Cable from [vb-audio.com/Cable](https://vb-audio.com/Cable) (one-time setup — installs a virtual audio device).
 2. Open **Settings → System → Sound → Volume mixer**.
 3. Find the app in the list and change its **output device** from your speakers/headphones to **CABLE Input (VB-Audio Virtual Cable)**.
 4. Keep using the same **App: ...** source in Undertow — nothing to change there. The app now plays only to the virtual cable, so you won't hear it locally, but Undertow still captures and streams it normally.
@@ -589,15 +591,40 @@ class BotController:
 
 
 # --------------------------------------------------------------------------
+# Shared read-only Text helper: state="disabled" blocks mouse-driven interaction
+# entirely (selection, and -- crucially -- tag_bind click callbacks like the
+# instructions links below), not just typing. Staying in "normal" state and
+# filtering edit keystrokes instead keeps both working.
+# --------------------------------------------------------------------------
+_READONLY_ALLOWED_KEYSYMS = {
+    "Left", "Right", "Up", "Down", "Home", "End", "Prior", "Next",
+    "Shift_L", "Shift_R", "Control_L", "Control_R",
+}
+
+
+def _block_text_edit(event):
+    ctrl_held = bool(event.state & 0x4)
+    if ctrl_held and event.keysym.lower() in ("c", "a", "insert"):
+        return None
+    if event.keysym in _READONLY_ALLOWED_KEYSYMS:
+        return None
+    return "break"
+
+
+def make_text_readonly(text: tk.Text):
+    text.bind("<Key>", _block_text_edit)
+
+
+# --------------------------------------------------------------------------
 # Instructions window
 # --------------------------------------------------------------------------
-_INLINE_MARKUP_RE = re.compile(r"\*\*(.+?)\*\*|`(.+?)`")
+_INLINE_MARKUP_RE = re.compile(r"\*\*(.+?)\*\*|`(.+?)`|\[(.+?)\]\((.+?)\)")
 
 
 def _render_instructions_page(text: tk.Text, body: str):
     """Renders the small markup described above INSTRUCTIONS_PAGES into a
     read-only Text widget: headings, numbered/bulleted steps that wrap with a
-    hanging indent, and inline **bold**/`code` spans."""
+    hanging indent, and inline **bold**/`code`/[link](url) spans."""
     colors = ttk.Style().colors
     text.tag_configure("heading", font=("Helvetica", 13, "bold"), spacing1=10, spacing3=6, foreground=colors.primary)
     text.tag_configure("bold", font=("Helvetica", 12, "bold"))
@@ -606,6 +633,18 @@ def _render_instructions_page(text: tk.Text, body: str):
     text.tag_configure("bullet", lmargin1=20, lmargin2=38, spacing3=4)
     text.tag_configure("body", spacing3=8)
 
+    link_count = 0
+
+    def insert_link(label: str, url: str, line_tag: str):
+        nonlocal link_count
+        link_count += 1
+        tag = f"link{link_count}"
+        text.tag_configure(tag, foreground=colors.info, underline=True)
+        text.tag_bind(tag, "<Enter>", lambda _e: text.config(cursor="hand2"))
+        text.tag_bind(tag, "<Leave>", lambda _e: text.config(cursor=""))
+        text.tag_bind(tag, "<Button-1>", lambda _e, u=url: webbrowser.open(u))
+        text.insert("end", label, (line_tag, tag))
+
     def insert_inline(line: str, line_tag: str):
         pos = 0
         for m in _INLINE_MARKUP_RE.finditer(line):
@@ -613,8 +652,10 @@ def _render_instructions_page(text: tk.Text, body: str):
                 text.insert("end", line[pos:m.start()], (line_tag,))
             if m.group(1) is not None:
                 text.insert("end", m.group(1), (line_tag, "bold"))
-            else:
+            elif m.group(2) is not None:
                 text.insert("end", m.group(2), (line_tag, "mono"))
+            else:
+                insert_link(m.group(3), m.group(4), line_tag)
             pos = m.end()
         text.insert("end", line[pos:] + "\n", (line_tag,))
 
@@ -658,7 +699,7 @@ class InstructionsWindow(tk.Toplevel):
                 selectbackground=colors.selectbg, selectforeground=colors.selectfg,
             )
             _render_instructions_page(text, body)
-            text.config(state="disabled")
+            make_text_readonly(text)
             text.pack(side="left", fill="both", expand=True)
             scrollbar.config(command=text.yview)
 
@@ -921,10 +962,6 @@ class App(ttk.Window):
 
         log_frame = ttk.LabelFrame(self, text="Status")
         log_frame.pack(fill="both", expand=True, **pad)
-        # Left in "normal" state (not "disabled") so mouse drag-selection and the
-        # default Ctrl+C/right-click-copy bindings work -- a disabled Text widget
-        # blocks selection entirely, not just typing. _block_log_edit below is what
-        # actually keeps it read-only instead.
         colors = ttk.Style().colors
         self.log_text = tk.Text(
             log_frame, height=12, wrap="word",
@@ -933,7 +970,7 @@ class App(ttk.Window):
             borderwidth=0, highlightthickness=1, highlightbackground=colors.border,
         )
         self.log_text.pack(fill="both", expand=True, padx=6, pady=6)
-        self.log_text.bind("<Key>", self._block_log_edit)
+        make_text_readonly(self.log_text)
         self.log_text.bind("<Control-a>", self._select_all_log)
         self.log_text.bind("<Button-3>", self._show_log_context_menu)
 
@@ -991,21 +1028,6 @@ class App(ttk.Window):
     def _append_log(self, msg: str):
         self.log_text.insert("end", msg + "\n")
         self.log_text.see("end")
-
-    # Keeps the Status log read-only (no typing/deleting/pasting) while leaving
-    # navigation, text selection, and copying alone.
-    _LOG_ALLOWED_KEYSYMS = {
-        "Left", "Right", "Up", "Down", "Home", "End", "Prior", "Next",
-        "Shift_L", "Shift_R", "Control_L", "Control_R",
-    }
-
-    def _block_log_edit(self, event):
-        ctrl_held = bool(event.state & 0x4)
-        if ctrl_held and event.keysym.lower() in ("c", "a", "insert"):
-            return None
-        if event.keysym in self._LOG_ALLOWED_KEYSYMS:
-            return None
-        return "break"
 
     def _select_all_log(self, _event=None):
         self.log_text.tag_add("sel", "1.0", "end")
