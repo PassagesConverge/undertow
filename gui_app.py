@@ -22,7 +22,8 @@ from tkinter import messagebox
 import discord
 import ttkbootstrap as ttk
 
-THEME = "flatly"
+LIGHT_THEME = "flatly"
+DARK_THEME = "darkly"
 
 PLATFORM = "mac" if sys.platform == "darwin" else "windows"
 CONFIG_DIR = Path.home() / ".undertow"
@@ -727,22 +728,31 @@ def source_key(kind: str, value: str) -> str:
 # Audio Source dropdown (e.g. Finder, Terminal, a device they never use).
 # --------------------------------------------------------------------------
 class SettingsWindow(tk.Toplevel):
-    def __init__(self, parent, entries, hidden_keys: set, on_change):
+    def __init__(self, parent, entries, hidden_keys: set, on_change, dark_mode: bool, on_dark_mode_change):
         super().__init__(parent)
-        self.title("Source list settings")
-        self.geometry("420x480")
+        self.title("Settings")
+        self.geometry("420x520")
         self.on_change = on_change
+        self.on_dark_mode_change = on_dark_mode_change
+
+        appearance_frame = ttk.LabelFrame(self, text="Appearance")
+        appearance_frame.pack(fill="x", padx=10, pady=(10, 4))
+        self.dark_mode_var = tk.BooleanVar(value=dark_mode)
+        ttk.Checkbutton(
+            appearance_frame, text="Dark mode", variable=self.dark_mode_var,
+            command=self._on_dark_mode_toggled, bootstyle="round-toggle",
+        ).pack(anchor="w", padx=8, pady=8)
 
         ttk.Label(
             self,
             text="Uncheck any source you don't want to see in the\nAudio Source dropdown.",
             justify="left",
-        ).pack(anchor="w", padx=10, pady=(10, 4))
+        ).pack(anchor="w", padx=10, pady=(6, 4))
 
         container = ttk.Frame(self)
         container.pack(fill="both", expand=True, padx=10, pady=4)
 
-        canvas = tk.Canvas(container, highlightthickness=0, background=ttk.Style().colors.bg)
+        self._canvas = canvas = tk.Canvas(container, highlightthickness=0, background=ttk.Style().colors.bg)
         scrollbar = ttk.Scrollbar(container, orient="vertical", command=canvas.yview)
         list_frame = ttk.Frame(canvas)
 
@@ -774,13 +784,19 @@ class SettingsWindow(tk.Toplevel):
         self.on_change(hidden)
         self.destroy()
 
+    def _on_dark_mode_toggled(self):
+        self.on_dark_mode_change(self.dark_mode_var.get())
+        self._canvas.configure(background=ttk.Style().colors.bg)
+
 
 # --------------------------------------------------------------------------
 # GUI
 # --------------------------------------------------------------------------
 class App(ttk.Window):
     def __init__(self):
-        super().__init__(themename=THEME)
+        self.config_data = load_config()
+        self.dark_mode = self.config_data.get("dark_mode", True)
+        super().__init__(themename=DARK_THEME if self.dark_mode else LIGHT_THEME)
         self.title("Undertow")
         self.geometry("700x560")
         self.minsize(620, 560)
@@ -793,7 +809,6 @@ class App(ttk.Window):
         self.ffmpeg_path = get_ffmpeg_path()
         self.audio_helper_path = get_audio_helper_path()
         self.win_helper = get_windows_audio_helper()
-        self.config_data = load_config()
 
         self.guild_map = {}   # name -> guild object
         self.channel_map = {}  # name -> channel object
@@ -962,13 +977,8 @@ class App(ttk.Window):
 
         log_frame = ttk.LabelFrame(self, text="Status")
         log_frame.pack(fill="both", expand=True, **pad)
-        colors = ttk.Style().colors
-        self.log_text = tk.Text(
-            log_frame, height=12, wrap="word",
-            background=colors.inputbg, foreground=colors.inputfg, insertbackground=colors.fg,
-            selectbackground=colors.selectbg, selectforeground=colors.selectfg,
-            borderwidth=0, highlightthickness=1, highlightbackground=colors.border,
-        )
+        self.log_text = tk.Text(log_frame, height=12, wrap="word", borderwidth=0, highlightthickness=1)
+        self._recolor_log_text()
         self.log_text.pack(fill="both", expand=True, padx=6, pady=6)
         make_text_readonly(self.log_text)
         self.log_text.bind("<Control-a>", self._select_all_log)
@@ -1004,6 +1014,21 @@ class App(ttk.Window):
     def _toggle_token_visibility(self):
         self.token_entry.config(show="" if self.show_token_var.get() else "*")
 
+    def _recolor_log_text(self):
+        colors = ttk.Style().colors
+        self.log_text.configure(
+            background=colors.inputbg, foreground=colors.inputfg, insertbackground=colors.fg,
+            selectbackground=colors.selectbg, selectforeground=colors.selectfg,
+            highlightbackground=colors.border,
+        )
+
+    def _set_dark_mode(self, dark: bool):
+        self.dark_mode = dark
+        ttk.Style().theme_use(DARK_THEME if dark else LIGHT_THEME)
+        self._recolor_log_text()
+        self.config_data["dark_mode"] = dark
+        save_config(self.config_data)
+
     def _show_instructions(self):
         show_on_startup = self.config_data.get("show_instructions_on_startup", True)
 
@@ -1016,7 +1041,10 @@ class App(ttk.Window):
     def _show_settings(self):
         entries = [("device", value, f"Device: {name}") for value, name in self._last_devices]
         entries += [("app", bundle_id, f"App: {name}") for bundle_id, name in self._last_apps]
-        SettingsWindow(self, entries, self.hidden_sources, self._on_hidden_sources_changed)
+        SettingsWindow(
+            self, entries, self.hidden_sources, self._on_hidden_sources_changed,
+            self.dark_mode, self._set_dark_mode,
+        )
 
     def _on_hidden_sources_changed(self, hidden_keys: set):
         self.hidden_sources = hidden_keys
