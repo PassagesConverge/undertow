@@ -152,10 +152,20 @@ capture on Windows (`native/windows/AudioCaptureHelper.cpp`, requires Windows 10
 `.github/workflows/build.yml` builds both platforms in the cloud using GitHub Actions:
 
 1. Push this project to a GitHub repo.
-2. Go to the repo's **Actions** tab → **Build desktop app** → **Run workflow**
-   (or just push a tag like `v1.0.0` and it runs automatically).
-3. Wait a few minutes, then open the finished run and download the
-   **Undertow-mac** and **Undertow-windows** artifacts.
+2. To cut a real release: go to the **Actions** tab → **Build desktop app** →
+   **Run workflow**, and type a version (e.g. `1.1.0`) into the input box. That
+   single step bumps `__version__` in [version.py](version.py), commits it, tags
+   it (`v1.1.0`), builds both platforms, and publishes a GitHub Release with the
+   `.app` (zipped) and `.exe` attached — no local git commands needed.
+   Prefer doing it from the command line instead? That still works too: bump
+   `__version__` yourself, commit, then `git tag v1.1.0 && git push origin v1.1.0`
+   — the workflow picks up the pushed tag the same way.
+   Leaving the version input blank instead runs a one-off dev build: same
+   builds, but nothing is committed/tagged and no Release is published, just
+   workflow artifacts.
+3. Every build, released or not, stamps the commit's short SHA into the app
+   (**Settings → Undertow v1.0.0 (abc1234)**) so you can always tell exactly
+   which commit a given build came from.
 
 That gives you a `.app` (zipped) and a standalone `.exe`, each with FFmpeg baked in,
 built on real macOS/Windows runners — no Windows machine required on your end.

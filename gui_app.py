@@ -22,6 +22,9 @@ from tkinter import messagebox
 import discord
 import ttkbootstrap as ttk
 
+from version import __build__ as APP_BUILD
+from version import __version__ as APP_VERSION
+
 LIGHT_THEME = "flatly"
 DARK_THEME = "darkly"
 
@@ -805,6 +808,7 @@ class SettingsWindow(tk.Toplevel):
         bottom = ttk.Frame(self)
         bottom.pack(fill="x", padx=10, pady=(0, 10))
         ttk.Button(bottom, text="Done", command=self._on_done).pack(side="right")
+        ttk.Label(bottom, text=f"Undertow v{APP_VERSION} ({APP_BUILD})", bootstyle="secondary").pack(side="left")
 
     def _on_done(self):
         hidden = {key for key, var in self.vars.items() if not var.get()}

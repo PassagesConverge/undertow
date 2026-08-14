@@ -20,6 +20,9 @@ dist/
 resources/ffmpeg-mac
 resources/ffmpeg-win.exe
 
+# Generated at build time by native/windows/make_version_file.py
+resources/windows-version-info.txt
+
 # OS cruft
 .DS_Store
 Thumbs.db

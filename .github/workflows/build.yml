@@ -2,15 +2,78 @@ name: Build desktop app
 
 on:
   workflow_dispatch:      # lets you trigger a build manually from the Actions tab
+    inputs:
+      version:
+        description: >-
+          Version to release, e.g. 1.2.0 (bumps version.py, commits, tags, and
+          publishes a GitHub Release). Leave blank for a one-off dev build:
+          same builds, but no commit/tag/release, just workflow artifacts.
+        required: false
   push:
     tags:
-      - "v*"              # also builds automatically when you push a tag like v1.0.0
+      - "v*"              # also builds (and releases) automatically when you push a tag like v1.0.0
 
 jobs:
+  # Figures out what version this run is building and, for a one-command
+  # release (workflow_dispatch with a version typed in), does the bump/
+  # commit/tag/push that you'd otherwise run locally:
+  #   sed -i 's/__version__ = .*/__version__ = "1.2.0"/' version.py
+  #   git commit -am "Release v1.2.0" && git tag v1.2.0
+  #   git push origin main v1.2.0
+  # A plain tag push (git tag vX.Y.Z && git push origin vX.Y.Z) still works
+  # too -- that's handled by the elif branch below, no dispatch input needed.
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+      is_release: ${{ steps.version.outputs.is_release }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine version
+        id: version
+        run: |
+          set -e
+          IS_RELEASE=false
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION#v}"
+            TAG="v$VERSION"
+
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            sed -i "s/^__version__ = \".*\"/__version__ = \"$VERSION\"/" version.py
+            git commit -am "Release $TAG"
+            git tag "$TAG"
+            git push origin "HEAD:${{ github.ref_name }}" "$TAG"
+
+            SHA=$(git rev-parse HEAD)
+            IS_RELEASE=true
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            VERSION="${{ github.ref_name }}"
+            VERSION="${VERSION#v}"
+            SHA="${{ github.sha }}"
+            IS_RELEASE=true
+          else
+            VERSION=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' version.py)
+            SHA="${{ github.sha }}"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "is_release=$IS_RELEASE" >> "$GITHUB_OUTPUT"
+
   build-macos:
+    needs: prepare
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - uses: actions/setup-python@v5
         with:
@@ -18,6 +81,15 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
+
+      # version.py's __version__ is already correct as of this commit (see
+      # the `prepare` job); __build__ still needs stamping with the commit
+      # SHA so the Settings window shows exactly which build this is.
+      - name: Stamp build SHA into version.py
+        run: |
+          SHA=$(echo "${{ needs.prepare.outputs.sha }}" | cut -c1-7)
+          sed -i.bak "s/^__build__ = \".*\"/__build__ = \"$SHA\"/" version.py
+          rm -f version.py.bak
 
       - name: Download static ffmpeg (mac)
         run: |
@@ -38,17 +110,20 @@ jobs:
       - name: Zip the .app for upload
         run: |
           cd dist
-          zip -r Undertow-mac.zip Undertow.app
+          zip -r "Undertow-mac-${{ needs.prepare.outputs.version }}.zip" Undertow.app
 
       - uses: actions/upload-artifact@v4
         with:
           name: Undertow-mac
-          path: dist/Undertow-mac.zip
+          path: dist/Undertow-mac-${{ needs.prepare.outputs.version }}.zip
 
   build-windows:
+    needs: prepare
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - uses: actions/setup-python@v5
         with:
@@ -56,6 +131,13 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
+
+      - name: Stamp build SHA into version.py
+        shell: pwsh
+        run: |
+          $sha = "${{ needs.prepare.outputs.sha }}".Substring(0, 7)
+          (Get-Content version.py) -replace '^__build__ = ".*"', "__build__ = `"$sha`"" |
+            Set-Content version.py
 
       - name: Download static ffmpeg (windows)
         shell: pwsh
@@ -72,10 +154,14 @@ jobs:
         shell: pwsh
         run: native/windows/build.ps1
 
+      - name: Generate Windows version-info resource
+        run: python native/windows/make_version_file.py resources/windows-version-info.txt
+
       - name: Build .exe with PyInstaller
         run: |
           pyinstaller --windowed --onefile --name "Undertow" `
             --icon "resources/icon.ico" `
+            --version-file "resources/windows-version-info.txt" `
             --add-binary "resources/ffmpeg-win.exe;resources" `
             --add-binary "resources/undertow-audio-helper.dll;resources" `
             --add-data "resources/icon.png;resources" `
@@ -85,7 +171,35 @@ jobs:
             --hidden-import _cffi_backend `
             gui_app.py
 
+      - name: Rename exe with version
+        shell: pwsh
+        run: Rename-Item -Path dist/Undertow.exe -NewName "Undertow-windows-${{ needs.prepare.outputs.version }}.exe"
+
       - uses: actions/upload-artifact@v4
         with:
           name: Undertow-windows
-          path: dist/Undertow.exe
+          path: dist/Undertow-windows-${{ needs.prepare.outputs.version }}.exe
+
+  # Runs for a real release: either a tag was pushed directly, or this run's
+  # workflow_dispatch input carried a version (which `prepare` already turned
+  # into a commit + tag push). Plain "Run workflow" with no version input is
+  # a dev build -- artifacts only, no release.
+  release:
+    needs: [prepare, build-macos, build-windows]
+    if: needs.prepare.outputs.is_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Undertow-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.prepare.outputs.version }}
+          files: dist/*
+          generate_release_notes: true

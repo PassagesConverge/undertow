@@ -9,6 +9,8 @@
 
 from PyInstaller.utils.hooks import collect_all
 
+from version import __version__ as APP_VERSION
+
 nacl_datas, nacl_binaries, nacl_hiddenimports = collect_all("nacl")
 ttkbootstrap_datas, ttkbootstrap_binaries, ttkbootstrap_hiddenimports = collect_all("ttkbootstrap")
 
@@ -69,7 +71,7 @@ app = BUNDLE(
     icon="resources/icon.icns",
     bundle_identifier="com.passagesconverge.undertow",
     info_plist={
-        "CFBundleShortVersionString": "1.0.0",
+        "CFBundleShortVersionString": APP_VERSION,
         "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": "13.0.0",
     },
