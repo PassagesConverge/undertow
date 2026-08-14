@@ -204,6 +204,7 @@ BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lParam) {
     std::vector<wchar_t> buf(static_cast<size_t>(len) + 1);
     int copied = GetWindowTextW(hwnd, buf.data(), len + 1);
     if (copied <= 0) return TRUE;
+    std::wstring windowTitle(buf.data(), copied);
 
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
@@ -221,8 +222,19 @@ BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lParam) {
     std::wstring name;
     if (QueryFullProcessImageNameW(process, 0, exePath, &pathSize)) {
         std::wstring path(exePath, pathSize);
-        name = getFileDescription(path);
-        if (name.empty()) {
+        std::wstring desc = getFileDescription(path);
+        // A version resource left at its scaffolding default (e.g. "solution_starter",
+        // mirroring some app template's project/package name) isn't a real display name --
+        // legitimate FileDescription strings don't contain underscores. In that case the
+        // window's title is a better bet (it's what the taskbar/volume mixer end up
+        // showing for such apps too); a window title always exists here, since the
+        // GetWindowTextLengthW check above already filtered out windows without one.
+        bool looksLikeIdentifier = desc.find(L'_') != std::wstring::npos;
+        if (!desc.empty() && !looksLikeIdentifier) {
+            name = desc;
+        } else if (looksLikeIdentifier) {
+            name = windowTitle;
+        } else {
             size_t slash = path.find_last_of(L"\\/");
             std::wstring base = (slash == std::wstring::npos) ? path : path.substr(slash + 1);
             size_t dot = base.find_last_of(L'.');
