@@ -7,7 +7,15 @@
 # signature, so this needs to stay the same across rebuilds or every build would need
 # re-granting).
 
+import sys
+
 from PyInstaller.utils.hooks import collect_all
+
+# The spec file is exec'd directly by PyInstaller (not run as `python
+# Undertow.spec`), so the repo root isn't on sys.path by default -- add it
+# via SPECPATH (injected by PyInstaller into this namespace) so version.py
+# is importable.
+sys.path.insert(0, SPECPATH)
 
 from version import __version__ as APP_VERSION
 
