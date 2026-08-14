@@ -110,12 +110,12 @@ jobs:
       - name: Zip the .app for upload
         run: |
           cd dist
-          zip -r "Undertow-mac-${{ needs.prepare.outputs.version }}.zip" Undertow.app
+          zip -r Undertow-mac.zip Undertow.app
 
       - uses: actions/upload-artifact@v4
         with:
           name: Undertow-mac
-          path: dist/Undertow-mac-${{ needs.prepare.outputs.version }}.zip
+          path: dist/Undertow-mac.zip
 
   build-windows:
     needs: prepare
@@ -171,14 +171,10 @@ jobs:
             --hidden-import _cffi_backend `
             gui_app.py
 
-      - name: Rename exe with version
-        shell: pwsh
-        run: Rename-Item -Path dist/Undertow.exe -NewName "Undertow-windows-${{ needs.prepare.outputs.version }}.exe"
-
       - uses: actions/upload-artifact@v4
         with:
           name: Undertow-windows
-          path: dist/Undertow-windows-${{ needs.prepare.outputs.version }}.exe
+          path: dist/Undertow.exe
 
   # Runs for a real release: either a tag was pushed directly, or this run's
   # workflow_dispatch input carried a version (which `prepare` already turned
