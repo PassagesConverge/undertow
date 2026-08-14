@@ -45,6 +45,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <audioclientactivationparams.h>
+#include <winver.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -63,6 +64,7 @@
 #pragma comment(lib, "mmdevapi.lib")
 #pragma comment(lib, "uuid.lib")
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "version.lib")
 
 using Microsoft::WRL::ClassicCom;
 using Microsoft::WRL::ComPtr;
@@ -147,6 +149,44 @@ const std::set<std::wstring>& nonAudioProcessDenylist() {
     return denylist;
 }
 
+// Reads the exe's FileDescription from its version-info resource -- e.g. "Fantasy+" for a
+// process whose binary is named solution_starter.exe. This is the same friendly name
+// Windows itself shows for the process in Task Manager/Volume Mixer, so it's what most
+// installed apps embed. Returns empty if the exe has no version resource or no
+// FileDescription string (common for dev builds/scripts), in which case the caller falls
+// back to the exe's base file name.
+std::wstring getFileDescription(const std::wstring& exePath) {
+    DWORD handle = 0;
+    DWORD size = GetFileVersionInfoSizeW(exePath.c_str(), &handle);
+    if (size == 0) return L"";
+
+    std::vector<BYTE> data(size);
+    if (!GetFileVersionInfoW(exePath.c_str(), handle, size, data.data())) return L"";
+
+    struct LangAndCodePage { WORD language; WORD codePage; };
+    LangAndCodePage* translations = nullptr;
+    UINT translationsBytes = 0;
+    if (!VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation",
+                         reinterpret_cast<LPVOID*>(&translations), &translationsBytes) ||
+        translationsBytes < sizeof(LangAndCodePage)) {
+        return L"";
+    }
+
+    wchar_t subBlock[64];
+    swprintf_s(subBlock, L"\\StringFileInfo\\%04x%04x\\FileDescription",
+               translations[0].language, translations[0].codePage);
+
+    LPVOID value = nullptr;
+    UINT valueChars = 0;
+    if (!VerQueryValueW(data.data(), subBlock, &value, &valueChars) || valueChars == 0) {
+        return L"";
+    }
+
+    std::wstring desc(static_cast<wchar_t*>(value), valueChars);
+    while (!desc.empty() && (desc.back() == L'\0' || iswspace(desc.back()))) desc.pop_back();
+    return desc;
+}
+
 struct AppEntry {
     DWORD pid;
     std::wstring name;
@@ -181,10 +221,13 @@ BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lParam) {
     std::wstring name;
     if (QueryFullProcessImageNameW(process, 0, exePath, &pathSize)) {
         std::wstring path(exePath, pathSize);
-        size_t slash = path.find_last_of(L"\\/");
-        std::wstring base = (slash == std::wstring::npos) ? path : path.substr(slash + 1);
-        size_t dot = base.find_last_of(L'.');
-        name = (dot == std::wstring::npos) ? base : base.substr(0, dot);
+        name = getFileDescription(path);
+        if (name.empty()) {
+            size_t slash = path.find_last_of(L"\\/");
+            std::wstring base = (slash == std::wstring::npos) ? path : path.substr(slash + 1);
+            size_t dot = base.find_last_of(L'.');
+            name = (dot == std::wstring::npos) ? base : base.substr(0, dot);
+        }
     }
     CloseHandle(process);
 

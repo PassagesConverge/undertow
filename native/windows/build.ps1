@@ -24,7 +24,7 @@ $outDll = Join-Path $outDir "undertow-audio-helper.dll"
 & cl.exe /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /LD `
     $source `
     /Fe:"$outDll" /Fo:"$outDir\" `
-    /link ole32.lib mmdevapi.lib uuid.lib user32.lib
+    /link ole32.lib mmdevapi.lib uuid.lib user32.lib version.lib
 
 if ($LASTEXITCODE -ne 0) {
     throw "Build failed with exit code $LASTEXITCODE"
