@@ -134,6 +134,48 @@ PLATFORM = "mac" if sys.platform == "darwin" else "windows"
 CONFIG_DIR = Path.home() / ".undertow"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
+
+def set_windows_titlebar_dark_mode(widget: tk.Misc, dark: bool) -> None:
+    """Colors a Windows-native title bar via DWM -- ttk theming only affects a
+    window's client area, not this OS-drawn chrome. `widget` can be the main
+    window or any Toplevel (Instructions, Settings, ...); each has its own
+    native title bar that needs this applied separately."""
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+    GA_ROOT = 2
+
+    widget.update_idletasks()
+    hwnd = user32.GetAncestor(widget.winfo_id(), GA_ROOT)
+    if not hwnd:
+        return
+
+    DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+    DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19  # pre-Windows 10 20H1
+    value = ctypes.c_int(1 if dark else 0)
+    for attr in (DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD):
+        result = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, attr, ctypes.byref(value), ctypes.sizeof(value))
+        if result == 0:
+            break
+
+    # DWM doesn't repaint an already-visible title bar just because the attribute
+    # changed -- SWP_FRAMECHANGED forces it to, without actually moving/resizing.
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+    ]
+    SWP_NOMOVE = 0x0002
+    SWP_NOSIZE = 0x0001
+    SWP_NOZORDER = 0x0004
+    SWP_FRAMECHANGED = 0x0020
+    user32.SetWindowPos(
+        hwnd, None, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+    )
+
 # -- Design tokens ------------------------------------------------------------
 # ttkbootstrap's default font is whatever Tk's platform default is (Segoe UI 9
 # on Windows) -- fine, but a notch small for a polished feel. The instructions
@@ -793,12 +835,14 @@ def _render_instructions_page(text: tk.Text, body: str):
 
 
 class InstructionsWindow(tk.Toplevel):
-    def __init__(self, parent, show_on_startup: bool, on_close_callback):
+    def __init__(self, parent, show_on_startup: bool, on_close_callback, dark_mode: bool):
         super().__init__(parent)
         self.title("How to set up Undertow")
         self.geometry("640x560")
         self.minsize(520, 420)
         self.on_close_callback = on_close_callback
+        if PLATFORM == "windows":
+            set_windows_titlebar_dark_mode(self, dark_mode)
 
         notebook = ttk.Notebook(self)
         notebook.pack(fill="both", expand=True, padx=10, pady=10)
@@ -853,6 +897,8 @@ class SettingsWindow(tk.Toplevel):
         self.geometry("420x520")
         self.on_change = on_change
         self.on_dark_mode_change = on_dark_mode_change
+        if PLATFORM == "windows":
+            set_windows_titlebar_dark_mode(self, dark_mode)
 
         appearance_frame = ttk.LabelFrame(self, text="Appearance")
         appearance_frame.pack(fill="x", padx=10, pady=(10, 4))
@@ -1150,7 +1196,7 @@ class App(ttk.Window):
         self.resizable(True, True)
         self._set_window_icon()
         if PLATFORM == "windows":
-            self._set_windows_titlebar_dark_mode(self.dark_mode)
+            set_windows_titlebar_dark_mode(self, self.dark_mode)
 
         self.log_queue = queue.Queue()
         self.state_queue = queue.Queue()
@@ -1171,6 +1217,8 @@ class App(ttk.Window):
         self._card_fill_frames = []  # plain tk.Frames tinted to match a card, same deal
         self._card_buttons = []  # RoundedButtons living inside a card (page_bg = card_fill)
         self._page_buttons = []  # RoundedButtons living directly on the page (page_bg = page_bg)
+        self._instructions_window = None
+        self._settings_window = None
 
         self._configure_custom_styles()
         self._build_ui()
@@ -1493,62 +1541,48 @@ class App(ttk.Window):
         self.configure(background=self.page_bg)
         self._recolor_log_text()
         if PLATFORM == "windows":
-            self._set_windows_titlebar_dark_mode(dark)
+            set_windows_titlebar_dark_mode(self, dark)
+            # Instructions/Settings are separate native windows with their own
+            # title bars -- each needs this applied individually. Settings is the
+            # only one that can plausibly be open while this fires (it's what
+            # owns the dark-mode toggle), but check both for robustness.
+            for window in (self._instructions_window, self._settings_window):
+                if window is not None and window.winfo_exists():
+                    set_windows_titlebar_dark_mode(window, dark)
         self.config_data["dark_mode"] = dark
         save_config(self.config_data)
 
-    def _set_windows_titlebar_dark_mode(self, dark: bool):
-        """Colors the native Windows title bar via DWM -- ttk theming only affects the
-        client area, not this OS-drawn chrome."""
-        from ctypes import wintypes
-
-        user32 = ctypes.windll.user32
-        user32.GetAncestor.restype = wintypes.HWND
-        user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
-        GA_ROOT = 2
-
-        self.update_idletasks()
-        hwnd = user32.GetAncestor(self.winfo_id(), GA_ROOT)
-        if not hwnd:
-            return
-
-        DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-        DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19  # pre-Windows 10 20H1
-        value = ctypes.c_int(1 if dark else 0)
-        for attr in (DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD):
-            result = ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                hwnd, attr, ctypes.byref(value), ctypes.sizeof(value))
-            if result == 0:
-                break
-
-        # DWM doesn't repaint an already-visible title bar just because the attribute
-        # changed -- SWP_FRAMECHANGED forces it to, without actually moving/resizing.
-        user32.SetWindowPos.argtypes = [
-            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-            ctypes.c_int, ctypes.c_int, ctypes.c_uint,
-        ]
-        SWP_NOMOVE = 0x0002
-        SWP_NOSIZE = 0x0001
-        SWP_NOZORDER = 0x0004
-        SWP_FRAMECHANGED = 0x0020
-        user32.SetWindowPos(
-            hwnd, None, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
-        )
+    @staticmethod
+    def _focus_existing_window(window) -> bool:
+        """If `window` is a still-open Toplevel, brings it to front and returns
+        True. Returns False if it's None or already destroyed, meaning the
+        caller should open a fresh one."""
+        if window is None or not window.winfo_exists():
+            return False
+        window.deiconify()
+        window.lift()
+        window.focus_force()
+        return True
 
     def _show_instructions(self):
+        if self._focus_existing_window(self._instructions_window):
+            return
+
         show_on_startup = self.config_data.get("show_instructions_on_startup", True)
 
         def on_toggle(value: bool):
             self.config_data["show_instructions_on_startup"] = value
             save_config(self.config_data)
 
-        InstructionsWindow(self, show_on_startup, on_toggle)
+        self._instructions_window = InstructionsWindow(self, show_on_startup, on_toggle, self.dark_mode)
 
     def _show_settings(self):
+        if self._focus_existing_window(self._settings_window):
+            return
+
         entries = [("device", value, f"Device: {name}") for value, name in self._last_devices]
         entries += [("app", bundle_id, f"App: {name}") for bundle_id, name in self._last_apps]
-        SettingsWindow(
+        self._settings_window = SettingsWindow(
             self, entries, self.hidden_sources, self._on_hidden_sources_changed,
             self.dark_mode, self._set_dark_mode,
         )
