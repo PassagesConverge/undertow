@@ -1067,7 +1067,14 @@ class RoundedButton(tk.Canvas):
         self, parent, text, command=None, bootstyle="primary", state="normal",
         padding=None, font=None, page_bg="#000000",
     ):
-        super().__init__(parent, highlightthickness=0, bd=0, cursor="hand2", autostyle=False)
+        super().__init__(
+            parent,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+            takefocus=True,
+            autostyle=False,
+        )
         self._text = text
         self._command = command
         self._bootstyle = bootstyle
@@ -1083,6 +1090,14 @@ class RoundedButton(tk.Canvas):
         self.bind("<Leave>", self._on_leave)
         self.bind("<ButtonPress-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind(
+            "<Key-Return>",
+            lambda _e: self._command() if self._command and self._state != "disabled" else None,
+        )
+        self.bind(
+            "<Key-space>",
+            lambda _e: self._command() if self._command and self._state != "disabled" else None,
+        )
         self.refresh_colors()
 
     def config(self, **kwargs):
