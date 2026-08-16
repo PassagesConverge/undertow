@@ -1361,7 +1361,8 @@ class App(ttk.Window):
 
         icon_path = resource_path(os.path.join("resources", "icon.png"))
         if os.path.exists(icon_path):
-            brand_icon = Image.open(icon_path).convert("RGBA").resize((36, 36), Image.LANCZOS)
+            with Image.open(icon_path) as img:
+                brand_icon = img.convert("RGBA").resize((36, 36), Image.LANCZOS)
             self._brand_icon = ImageTk.PhotoImage(brand_icon)
             ttk.Label(header, image=self._brand_icon).grid(row=0, column=0, rowspan=2, padx=(0, 10))
 
