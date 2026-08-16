@@ -1170,6 +1170,7 @@ class RoundedButton(tk.Canvas):
 
     def _on_press(self, _e):
         if self._state != "disabled":
+            self.focus_set()
             self._pressed = True
             self._redraw()
 
