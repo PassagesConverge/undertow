@@ -11,5 +11,5 @@ window always shows exactly which commit a given .exe/.app came from --
 not just which version was last bumped in source.
 """
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 __build__ = "dev"
