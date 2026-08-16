@@ -15,18 +15,93 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 import webbrowser
 from pathlib import Path
 from tkinter import messagebox
 
 import discord
 import ttkbootstrap as ttk
+from PIL import Image, ImageDraw, ImageTk
+from ttkbootstrap.style import Colors as TBColors
 
 from version import __build__ as APP_BUILD
 from version import __version__ as APP_VERSION
 
-LIGHT_THEME = "flatly"
-DARK_THEME = "darkly"
+LIGHT_THEME = "undertow-light"
+DARK_THEME = "undertow-dark"
+
+# Card/page surface tones aren't part of ttkbootstrap's Colors schema (which only
+# has one flat "bg"), so they're tracked separately here. Cards sit one step
+# lighter than the page in dark mode (elevated) and are plain white on the warm
+# page tint in light mode; input fields sit one step further in the same
+# direction so they read as recessed wells inside a card rather than blending
+# into it. Keep in sync with the "bg"/"inputbg" entries in _UNDERTOW_THEMES below.
+SURFACE_TONES = {
+    DARK_THEME: {"page": "#10262A", "card": "#17323A"},
+    LIGHT_THEME: {"page": "#F5F1E8", "card": "#FFFFFF"},
+}
+
+# Brand palette sampled from resources/icon.png (dark teal ground, a terracotta +
+# warm sand swirl, thin gold linework) so the app's chrome matches its own icon
+# instead of a generic Bootstrap look.
+_UNDERTOW_THEMES = {
+    DARK_THEME: {
+        "type": "dark",
+        "colors": {
+            "primary": "#CC8B54",
+            "secondary": "#3E5C5A",
+            "success": "#3FA66B",
+            "info": "#5FA8A3",
+            "warning": "#E0A85C",
+            "danger": "#D1554A",
+            "light": "#DCD3C4",
+            "dark": "#0B1D21",
+            "bg": SURFACE_TONES[DARK_THEME]["page"],
+            "fg": "#EDE6DA",
+            "selectbg": "#2A4D4A",
+            "selectfg": "#EDE6DA",
+            "border": "#22403F",
+            "inputfg": "#EDE6DA",
+            "inputbg": "#0C1F23",
+            "active": "#0B1D21",
+        },
+    },
+    LIGHT_THEME: {
+        "type": "light",
+        "colors": {
+            "primary": "#B5652E",
+            "secondary": "#8A8078",
+            "success": "#2E8B57",
+            "info": "#2E7D78",
+            "warning": "#C1822E",
+            "danger": "#C0392B",
+            "light": "#FFFFFF",
+            "dark": "#2A3B39",
+            "bg": SURFACE_TONES[LIGHT_THEME]["page"],
+            "fg": "#1B2E2C",
+            "selectbg": "#E4D9C4",
+            "selectfg": "#1B2E2C",
+            "border": "#DDD3C0",
+            "inputfg": "#1B2E2C",
+            "inputbg": "#F1ECE0",
+            "active": "#EDE3D3",
+        },
+    },
+}
+
+
+def _register_undertow_themes():
+    """Registers the custom themes above with ttkbootstrap's theme registry so
+    `ttk.Window(themename=...)`/`Style().theme_use(...)` can find them by name,
+    the same way the built-in "flatly"/"darkly" themes are found. Must run
+    before the first `Style()`/`ttk.Window()` is constructed, since that's when
+    ttkbootstrap snapshots its theme registry from this dict."""
+    from ttkbootstrap.style import STANDARD_THEMES
+    STANDARD_THEMES.update(_UNDERTOW_THEMES)
+
+
+_register_undertow_themes()
 
 
 def fix_combobox_arrow_centering():
@@ -58,6 +133,61 @@ def fix_combobox_arrow_centering():
 PLATFORM = "mac" if sys.platform == "darwin" else "windows"
 CONFIG_DIR = Path.home() / ".undertow"
 CONFIG_FILE = CONFIG_DIR / "config.json"
+
+
+def set_windows_titlebar_dark_mode(widget: tk.Misc, dark: bool) -> None:
+    """Colors a Windows-native title bar via DWM -- ttk theming only affects a
+    window's client area, not this OS-drawn chrome. `widget` can be the main
+    window or any Toplevel (Instructions, Settings, ...); each has its own
+    native title bar that needs this applied separately."""
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+    GA_ROOT = 2
+
+    widget.update_idletasks()
+    hwnd = user32.GetAncestor(widget.winfo_id(), GA_ROOT)
+    if not hwnd:
+        return
+
+    DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+    DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19  # pre-Windows 10 20H1
+    value = ctypes.c_int(1 if dark else 0)
+    for attr in (DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD):
+        result = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, attr, ctypes.byref(value), ctypes.sizeof(value))
+        if result == 0:
+            break
+
+    # DWM doesn't repaint an already-visible title bar just because the attribute
+    # changed -- SWP_FRAMECHANGED forces it to, without actually moving/resizing.
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+    ]
+    SWP_NOMOVE = 0x0002
+    SWP_NOSIZE = 0x0001
+    SWP_NOZORDER = 0x0004
+    SWP_FRAMECHANGED = 0x0020
+    user32.SetWindowPos(
+        hwnd, None, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+    )
+
+# -- Design tokens ------------------------------------------------------------
+# ttkbootstrap's default font is whatever Tk's platform default is (Segoe UI 9
+# on Windows) -- fine, but a notch small for a polished feel. The instructions
+# window used to hardcode "Helvetica"/"Menlo", neither of which exist on
+# Windows (Tk silently substitutes something else there), so those are
+# consolidated into these two cross-platform choices instead.
+UI_FONT = "Segoe UI" if PLATFORM == "windows" else "Helvetica Neue"
+MONO_FONT = "Consolas" if PLATFORM == "windows" else "Menlo"
+
+PAGE_MARGIN = 18
+CARD_GAP = 14
+CARD_PADDING = 18
 
 # ffmpeg (and, on mac, the audio capture helper subprocess) are console-subsystem
 # executables; spawning them from this windowed app without this flag makes Windows
@@ -657,9 +787,9 @@ def _render_instructions_page(text: tk.Text, body: str):
     read-only Text widget: headings, numbered/bulleted steps that wrap with a
     hanging indent, and inline **bold**/`code`/[link](url) spans."""
     colors = ttk.Style().colors
-    text.tag_configure("heading", font=("Helvetica", 13, "bold"), spacing1=10, spacing3=6, foreground=colors.primary)
-    text.tag_configure("bold", font=("Helvetica", 12, "bold"))
-    text.tag_configure("mono", font=("Menlo", 11), foreground=colors.secondary)
+    text.tag_configure("heading", font=(UI_FONT, 13, "bold"), spacing1=10, spacing3=6, foreground=colors.primary)
+    text.tag_configure("bold", font=(UI_FONT, 12, "bold"))
+    text.tag_configure("mono", font=(MONO_FONT, 11), foreground=colors.secondary)
     text.tag_configure("step", lmargin1=4, lmargin2=22, spacing3=8)
     text.tag_configure("bullet", lmargin1=20, lmargin2=38, spacing3=4)
     text.tag_configure("body", spacing3=8)
@@ -705,12 +835,14 @@ def _render_instructions_page(text: tk.Text, body: str):
 
 
 class InstructionsWindow(tk.Toplevel):
-    def __init__(self, parent, show_on_startup: bool, on_close_callback):
+    def __init__(self, parent, show_on_startup: bool, on_close_callback, dark_mode: bool):
         super().__init__(parent)
         self.title("How to set up Undertow")
         self.geometry("640x560")
         self.minsize(520, 420)
         self.on_close_callback = on_close_callback
+        if PLATFORM == "windows":
+            set_windows_titlebar_dark_mode(self, dark_mode)
 
         notebook = ttk.Notebook(self)
         notebook.pack(fill="both", expand=True, padx=10, pady=10)
@@ -725,9 +857,10 @@ class InstructionsWindow(tk.Toplevel):
             colors = ttk.Style().colors
             text = tk.Text(
                 page, wrap="word", yscrollcommand=scrollbar.set,
-                font=("Helvetica", 12), padx=10, pady=10, borderwidth=0,
+                font=(UI_FONT, 12), padx=10, pady=10, borderwidth=0,
                 background=colors.bg, foreground=colors.fg, insertbackground=colors.fg,
                 selectbackground=colors.selectbg, selectforeground=colors.selectfg,
+                autostyle=False,
             )
             _render_instructions_page(text, body)
             make_text_readonly(text)
@@ -764,6 +897,8 @@ class SettingsWindow(tk.Toplevel):
         self.geometry("420x520")
         self.on_change = on_change
         self.on_dark_mode_change = on_dark_mode_change
+        if PLATFORM == "windows":
+            set_windows_titlebar_dark_mode(self, dark_mode)
 
         appearance_frame = ttk.LabelFrame(self, text="Appearance")
         appearance_frame.pack(fill="x", padx=10, pady=(10, 4))
@@ -782,7 +917,9 @@ class SettingsWindow(tk.Toplevel):
         container = ttk.Frame(self)
         container.pack(fill="both", expand=True, padx=10, pady=4)
 
-        self._canvas = canvas = tk.Canvas(container, highlightthickness=0, background=ttk.Style().colors.bg)
+        self._canvas = canvas = tk.Canvas(
+            container, highlightthickness=0, background=ttk.Style().colors.bg, autostyle=False,
+        )
         scrollbar = ttk.Scrollbar(container, orient="vertical", command=canvas.yview)
         list_frame = ttk.Frame(canvas)
 
@@ -821,6 +958,247 @@ class SettingsWindow(tk.Toplevel):
 
 
 # --------------------------------------------------------------------------
+# Rounded card container: plain ttk has no rounded-corner support, so the fill
+# is rasterized with PIL onto a Canvas and redrawn whenever the card resizes.
+# Actual content lives in `.body`, a plain tk.Frame placed inset far enough
+# from the canvas edges that its square corners never reach the curved
+# region -- that's what makes the seam between the two invisible.
+# --------------------------------------------------------------------------
+class RoundedCard(tk.Canvas):
+    RADIUS = 14
+    INSET = CARD_PADDING
+
+    def __init__(self, parent, fill: str, page_bg: str, radius: int = RADIUS, auto_height: bool = True):
+        # autostyle=False on both: ttkbootstrap monkeypatches every classic Tk widget
+        # constructor (Frame, Canvas, ...) to re-apply the theme's default colors
+        # right after __init__ returns, which silently clobbers an explicit
+        # background= argument unless this is passed to opt out. Without it, this
+        # canvas/frame ignore the color they were just given and fall back to the
+        # theme's flat background -- which happens to be invisible for the canvas
+        # itself (page_bg is defined to match the theme bg) but very visible for
+        # `.body`, whose card_fill is intentionally a different tone.
+        super().__init__(parent, highlightthickness=0, background=page_bg, bd=0, autostyle=False)
+        self._fill = fill
+        self._page_bg = page_bg
+        self._radius = radius
+        # auto_height cards (the setup steps) size themselves to their content and
+        # ignore whatever extra height packing gives them; the one non-auto-height
+        # card (Status) does the opposite -- it fills whatever space `pack(fill="both",
+        # expand=True)` hands it, growing/shrinking with the window.
+        self._auto_height = auto_height
+        self._photo = None
+        self._redraw_job = None
+        self.body = tk.Frame(self, background=fill, autostyle=False)
+        self._body_window = self.create_window(
+            self.INSET, self.INSET, anchor="nw", window=self.body,
+        )
+        self.bind("<Configure>", self._on_configure)
+
+    def sync_height(self):
+        """Resizes the canvas to fit `.body`'s current content height. Call after
+        populating (or changing) an auto_height card's content, once its widgets
+        have real requested sizes (i.e. after an update_idletasks())."""
+        if not self._auto_height:
+            return
+        self.configure(height=self.body.winfo_reqheight() + 2 * self.INSET)
+
+    def set_colors(self, fill: str, page_bg: str):
+        self._fill = fill
+        self._page_bg = page_bg
+        self.body.configure(background=fill)
+        self.configure(background=page_bg)
+        self._redraw()
+
+    def _on_configure(self, _event):
+        if self._redraw_job:
+            self.after_cancel(self._redraw_job)
+        # Debounced: <Configure> fires on every pixel during an interactive
+        # window resize, and re-rasterizing the rounded rect is too slow to
+        # do on every one of those without visibly lagging the drag.
+        self._redraw_job = self.after(16, self._redraw)
+
+    def _redraw(self):
+        self._redraw_job = None
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 4 or h < 4:
+            return
+
+        # Rasterized at 3x and downsampled with LANCZOS for anti-aliased
+        # corners -- PIL's rounded_rectangle draws jagged at 1x.
+        scale = 3
+        base = Image.new("RGB", (w * scale, h * scale), self._page_bg)
+        mask = Image.new("L", (w * scale, h * scale), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, w * scale - 1, h * scale - 1),
+            radius=self._radius * scale, fill=255,
+        )
+        fill_layer = Image.new("RGB", (w * scale, h * scale), self._fill)
+        base.paste(fill_layer, (0, 0), mask)
+        img = base.resize((w, h), Image.LANCZOS)
+
+        self._photo = ImageTk.PhotoImage(img)
+        self.delete("bg")
+        self.create_image(0, 0, anchor="nw", image=self._photo, tags="bg")
+        self.tag_lower("bg")
+
+        body_w = max(1, w - 2 * self.INSET)
+        if self._auto_height:
+            self.itemconfig(self._body_window, width=body_w)
+        else:
+            body_h = max(1, h - 2 * self.INSET)
+            self.itemconfig(self._body_window, width=body_w, height=body_h)
+
+
+# --------------------------------------------------------------------------
+# Pill-shaped button: plain ttk.Button has no rounding at all in this theme
+# (its "TButton" element is a flat rectangle -- see ttkbootstrap's
+# create_button_style, which sets darkcolor/lightcolor/bordercolor all equal to
+# the fill, i.e. no bevel or corner image of any kind). This draws a true
+# rounded-rect (radius = half the button's height, so it reads as a pill) the
+# same way RoundedCard does, and standardizes padding across bootstyles so
+# buttons next to each other are the same height regardless of which color/
+# semantic style they use -- ttkbootstrap's own per-bootstyle padding differs
+# enough (10,5) that adjacent buttons visibly mismatched.
+# --------------------------------------------------------------------------
+class RoundedButton(tk.Canvas):
+    PADDING = (18, 11)
+
+    def __init__(
+        self, parent, text, command=None, bootstyle="primary", state="normal",
+        padding=None, font=None, page_bg="#000000",
+    ):
+        super().__init__(
+            parent,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+            takefocus=True,
+            autostyle=False,
+        )
+        self._text = text
+        self._command = command
+        self._bootstyle = bootstyle
+        self._state = state
+        self._padding = padding or self.PADDING
+        self._font = font or (UI_FONT, 10, "bold")
+        self._page_bg = page_bg
+        self._photo = None
+        self._pressed = False
+        self._hover = False
+        self.bind("<Configure>", lambda _e: self._redraw())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind(
+            "<Key-Return>",
+            lambda _e: self._command() if self._command and self._state != "disabled" else None,
+        )
+        self.bind(
+            "<Key-space>",
+            lambda _e: self._command() if self._command and self._state != "disabled" else None,
+        )
+        self.refresh_colors()
+
+    def config(self, **kwargs):
+        recolor = False
+        for key in ("text", "state", "bootstyle"):
+            if key in kwargs:
+                setattr(self, f"_{key}", kwargs.pop(key))
+                recolor = True
+        if kwargs:
+            super().config(**kwargs)
+        if recolor:
+            self.refresh_colors()
+
+    configure = config
+
+    def cget(self, key):
+        if key in ("text", "state", "bootstyle"):
+            return getattr(self, f"_{key}")
+        return super().cget(key)
+
+    def refresh_colors(self, page_bg: str = None):
+        colors = ttk.Style().colors
+        if page_bg is not None:
+            self._page_bg = page_bg
+        base_map = {
+            "primary": colors.primary, "secondary": colors.secondary,
+            "success": colors.success, "danger": colors.danger,
+        }
+        self._base = base_map.get(self._bootstyle, colors.primary)
+        self._fg = colors.selectfg
+        self._disabled_bg = TBColors.make_transparent(0.16, colors.fg, self._page_bg)
+        self._disabled_fg = TBColors.make_transparent(0.45, colors.fg, self._page_bg)
+        self._hover_bg = TBColors.make_transparent(0.88, self._base, self._page_bg)
+        self._pressed_bg = TBColors.make_transparent(0.76, self._base, self._page_bg)
+        self._resize_to_text()
+
+    def _current_colors(self):
+        if self._state == "disabled":
+            return self._disabled_bg, self._disabled_fg
+        if self._pressed:
+            return self._pressed_bg, self._fg
+        if self._hover:
+            return self._hover_bg, self._fg
+        return self._base, self._fg
+
+    def _resize_to_text(self):
+        f = tkfont.Font(family=self._font[0], size=self._font[1], weight=self._font[2])
+        pad_x, pad_y = self._padding
+        w = f.measure(self._text) + pad_x * 2
+        h = f.metrics("linespace") + pad_y * 2
+        self.configure(width=w, height=h)
+        self._redraw()
+
+    def _redraw(self):
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 4 or h < 4:
+            return
+        radius = h // 2
+        fill, fg = self._current_colors()
+
+        scale = 3
+        base = Image.new("RGB", (w * scale, h * scale), self._page_bg)
+        mask = Image.new("L", (w * scale, h * scale), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, w * scale - 1, h * scale - 1), radius=radius * scale, fill=255,
+        )
+        fill_layer = Image.new("RGB", (w * scale, h * scale), fill)
+        base.paste(fill_layer, (0, 0), mask)
+        img = base.resize((w, h), Image.LANCZOS)
+
+        self._photo = ImageTk.PhotoImage(img)
+        self.delete("all")
+        self.create_image(0, 0, anchor="nw", image=self._photo)
+        self.create_text(w / 2, h / 2, text=self._text, fill=fg, font=self._font)
+
+    def _on_enter(self, _e):
+        if self._state != "disabled":
+            self._hover = True
+            self._redraw()
+
+    def _on_leave(self, _e):
+        self._hover = False
+        self._pressed = False
+        self._redraw()
+
+    def _on_press(self, _e):
+        if self._state != "disabled":
+            self.focus_set()
+            self._pressed = True
+            self._redraw()
+
+    def _on_release(self, event):
+        was_pressed = self._pressed
+        self._pressed = False
+        self._redraw()
+        inside = 0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height()
+        if was_pressed and inside and self._state != "disabled" and self._command:
+            self._command()
+
+
+# --------------------------------------------------------------------------
 # GUI
 # --------------------------------------------------------------------------
 class App(ttk.Window):
@@ -829,12 +1207,12 @@ class App(ttk.Window):
         self.dark_mode = self.config_data.get("dark_mode", True)
         super().__init__(themename=DARK_THEME if self.dark_mode else LIGHT_THEME)
         self.title("Undertow")
-        self.geometry("700x560")
-        self.minsize(620, 560)
+        self.geometry("780x940")
+        self.minsize(680, 820)
         self.resizable(True, True)
         self._set_window_icon()
         if PLATFORM == "windows":
-            self._set_windows_titlebar_dark_mode(self.dark_mode)
+            set_windows_titlebar_dark_mode(self, self.dark_mode)
 
         self.log_queue = queue.Queue()
         self.state_queue = queue.Queue()
@@ -851,7 +1229,14 @@ class App(ttk.Window):
         self.hidden_sources = set(self.config_data.get("hidden_sources", []))
         self._button_layout_mode = None
         self._permission_prompt_shown = False
+        self._cards = []  # RoundedCard instances, recolored together on theme toggle
+        self._card_fill_frames = []  # plain tk.Frames tinted to match a card, same deal
+        self._card_buttons = []  # RoundedButtons living inside a card (page_bg = card_fill)
+        self._page_buttons = []  # RoundedButtons living directly on the page (page_bg = page_bg)
+        self._instructions_window = None
+        self._settings_window = None
 
+        self._configure_custom_styles()
         self._build_ui()
         fix_combobox_arrow_centering()
         self.bind("<Configure>", self._on_window_resize)
@@ -930,90 +1315,193 @@ class App(ttk.Window):
         if self._win_hicon_big:
             user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, self._win_hicon_big)
 
+    # -- Styling ---------------------------------------------------------
+    def _configure_custom_styles(self):
+        """(Re)derives the app's card/page surface tones from the active theme and
+        (re)configures every custom ttk style that depends on them. Called once at
+        startup and again after each dark/light toggle, since `theme_use()` rebuilds
+        ttkbootstrap's styles from scratch and would otherwise wipe these."""
+        theme_name = DARK_THEME if self.dark_mode else LIGHT_THEME
+        tones = SURFACE_TONES[theme_name]
+        self.page_bg = tones["page"]
+        self.card_fill = tones["card"]
+        colors = ttk.Style().colors
+
+        style = ttk.Style()
+        style.configure(".", font=(UI_FONT, 10))
+        style.configure("TButton", font=(UI_FONT, 10))
+
+        # Card interiors sit on self.card_fill, one step lighter/whiter than the
+        # page background -- the default TLabel/TCheckbutton styles are themed
+        # against the *page* background, so anything placed inside a card needs
+        # its own style or its corners show as a mismatched box.
+        style.configure("Card.TLabel", background=self.card_fill, foreground=colors.fg)
+        style.configure("CardMuted.TLabel", background=self.card_fill, foreground=colors.secondary)
+        style.configure(
+            "CardHeading.TLabel", background=self.card_fill, foreground=colors.fg,
+            font=(UI_FONT, 11, "bold"),
+        )
+        style.configure("Card.TCheckbutton", background=self.card_fill, foreground=colors.fg)
+
+        style.configure("Brand.TLabel", font=(UI_FONT, 19, "bold"))
+        style.configure("Tagline.TLabel", foreground=colors.secondary, font=(UI_FONT, 9))
+
+        for card in self._cards:
+            card.set_colors(self.card_fill, self.page_bg)
+        for frame in self._card_fill_frames:
+            frame.configure(background=self.card_fill)
+        for btn in self._card_buttons:
+            btn.refresh_colors(self.card_fill)
+        for btn in self._page_buttons:
+            btn.refresh_colors(self.page_bg)
+
     # -- UI construction -----------------------------------------------
+    def _make_card(self, title: str, expand: bool = False) -> tk.Frame:
+        """Creates a rounded card packed below whatever was packed last, with a
+        bold heading already placed at its top, and returns the body frame the
+        caller should grid/pack the rest of the card's content into."""
+        card = RoundedCard(self, fill=self.card_fill, page_bg=self.page_bg, auto_height=not expand)
+        card.pack(fill="both" if expand else "x", expand=expand, padx=PAGE_MARGIN, pady=(0, CARD_GAP))
+        self._cards.append(card)
+        ttk.Label(card.body, text=title, style="CardHeading.TLabel").grid(
+            row=0, column=0, columnspan=3, sticky="w", pady=(0, 12),
+        )
+        return card.body
+
     def _build_ui(self):
-        pad = {"padx": 10, "pady": 6}
+        self.configure(background=self.page_bg)
 
-        top_bar = ttk.Frame(self)
-        top_bar.pack(fill="x", padx=10, pady=(10, 0))
-        ttk.Button(
-            top_bar, text="📖 Instructions", command=self._show_instructions, bootstyle="secondary-outline",
-        ).pack(side="right")
-        ttk.Button(
-            top_bar, text="⚙ Settings", command=self._show_settings, bootstyle="secondary-outline",
-        ).pack(side="right", padx=(0, 6))
+        header = ttk.Frame(self)
+        header.pack(fill="x", padx=PAGE_MARGIN, pady=(PAGE_MARGIN, CARD_GAP))
+        header.columnconfigure(1, weight=1)
 
-        token_frame = ttk.LabelFrame(self, text="1. Bot Token")
-        token_frame.pack(fill="x", **pad)
+        icon_path = resource_path(os.path.join("resources", "icon.png"))
+        if os.path.exists(icon_path):
+            with Image.open(icon_path) as img:
+                brand_icon = img.convert("RGBA").resize((36, 36), Image.LANCZOS)
+            self._brand_icon = ImageTk.PhotoImage(brand_icon)
+            ttk.Label(header, image=self._brand_icon).grid(row=0, column=0, rowspan=2, padx=(0, 10))
+
+        ttk.Label(header, text="Undertow", style="Brand.TLabel").grid(row=0, column=1, sticky="w")
+        ttk.Label(
+            header, text="Stream your desktop audio into a Discord voice channel.",
+            style="Tagline.TLabel",
+        ).grid(row=1, column=1, sticky="w")
+
+        nav = ttk.Frame(header)
+        nav.grid(row=0, column=2, rowspan=2, sticky="e")
+        ttk.Button(nav, text="Settings", command=self._show_settings, bootstyle="link").pack(side="left")
+        ttk.Button(nav, text="Instructions", command=self._show_instructions, bootstyle="link").pack(
+            side="left", padx=(12, 0),
+        )
+
+        # -- Card 1: Bot Token --------------------------------------------------
+        token_body = self._make_card("① Bot Token")
+        token_body.columnconfigure(0, weight=1)
         self.token_var = tk.StringVar(value=self.config_data.get("token", ""))
-        self.token_entry = ttk.Entry(token_frame, textvariable=self.token_var, show="*", width=50)
-        self.token_entry.pack(side="left", padx=8, pady=8)
+        self.token_entry = ttk.Entry(token_body, textvariable=self.token_var, show="*")
+        self.token_entry.grid(row=1, column=0, sticky="ew", padx=(0, 10))
         self.show_token_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
-            token_frame, text="Show", variable=self.show_token_var,
-            command=self._toggle_token_visibility,
-        ).pack(side="left", padx=4)
-        self.connect_btn = ttk.Button(token_frame, text="Connect", command=self._on_connect, bootstyle="primary")
-        self.connect_btn.pack(side="left", padx=8)
+            token_body, text="Show", variable=self.show_token_var,
+            command=self._toggle_token_visibility, style="Card.TCheckbutton",
+        ).grid(row=1, column=1, padx=(0, 10))
+        self.connect_btn = RoundedButton(
+            token_body, "Connect", command=self._on_connect, bootstyle="primary", page_bg=self.card_fill,
+        )
+        self.connect_btn.grid(row=1, column=2)
+        self._card_buttons.append(self.connect_btn)
 
-        channel_frame = ttk.LabelFrame(self, text="2. Server & Voice Channel")
-        channel_frame.pack(fill="x", **pad)
-        ttk.Label(channel_frame, text="Server:").grid(row=0, column=0, sticky="w", padx=8, pady=4)
-        self.guild_combo = ttk.Combobox(channel_frame, state="readonly", width=40)
-        self.guild_combo.grid(row=0, column=1, padx=8, pady=4)
+        # -- Card 2: Server & Voice Channel --------------------------------------
+        channel_body = self._make_card("② Server & Voice Channel")
+        channel_body.columnconfigure(1, weight=1)
+        ttk.Label(channel_body, text="Server:", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 10), pady=(0, 8),
+        )
+        self.guild_combo = ttk.Combobox(channel_body, state="readonly")
+        self.guild_combo.grid(row=1, column=1, sticky="ew", pady=(0, 8))
         self.guild_combo.bind("<<ComboboxSelected>>", self._on_guild_selected)
 
-        ttk.Label(channel_frame, text="Channel:").grid(row=1, column=0, sticky="w", padx=8, pady=4)
-        self.channel_combo = ttk.Combobox(channel_frame, state="readonly", width=40)
-        self.channel_combo.grid(row=1, column=1, padx=8, pady=4)
-
-        self.join_btn = ttk.Button(
-            channel_frame, text="Join Channel", command=self._on_join, state="disabled", bootstyle="primary",
+        ttk.Label(channel_body, text="Channel:", style="Card.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, 10),
         )
-        self.join_btn.grid(row=2, column=0, pady=6, padx=(8, 4), sticky="e")
-        self.leave_btn = ttk.Button(
-            channel_frame, text="Leave Channel", command=self._on_leave, state="disabled", bootstyle="secondary",
+        self.channel_combo = ttk.Combobox(channel_body, state="readonly")
+        self.channel_combo.grid(row=2, column=1, sticky="ew")
+
+        channel_btn_row = tk.Frame(channel_body, background=self.card_fill, autostyle=False)
+        channel_btn_row.grid(row=3, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        self._card_fill_frames.append(channel_btn_row)
+        self.join_btn = RoundedButton(
+            channel_btn_row, "Join Channel", command=self._on_join, state="disabled", bootstyle="primary",
+            page_bg=self.card_fill,
         )
-        self.leave_btn.grid(row=2, column=1, pady=6, padx=(4, 8), sticky="w")
+        self.join_btn.pack(side="left")
+        self.leave_btn = RoundedButton(
+            channel_btn_row, "Leave Channel", command=self._on_leave, state="disabled", bootstyle="secondary",
+            page_bg=self.card_fill,
+        )
+        self.leave_btn.pack(side="left", padx=(10, 0))
+        self._card_buttons.extend([self.join_btn, self.leave_btn])
 
-        audio_frame = ttk.LabelFrame(self, text="3. Audio Source")
-        audio_frame.pack(fill="x", **pad)
-        ttk.Label(audio_frame, text="Source:").grid(row=0, column=0, sticky="w", padx=8, pady=4)
-        self.source_combo = ttk.Combobox(audio_frame, state="readonly", width=38)
-        self.source_combo.grid(row=0, column=1, padx=8, pady=4)
-        ttk.Button(audio_frame, text="Refresh", command=self._refresh_sources).grid(row=0, column=2, padx=6)
+        # -- Card 3: Audio Source -------------------------------------------------
+        audio_body = self._make_card("③ Audio Source")
+        audio_body.columnconfigure(1, weight=1)
+        ttk.Label(audio_body, text="Source:", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 10), pady=(0, 8),
+        )
+        self.source_combo = ttk.Combobox(audio_body, state="readonly")
+        self.source_combo.grid(row=1, column=1, sticky="ew", pady=(0, 8))
+        refresh_btn = RoundedButton(
+            audio_body, "Refresh", command=self._refresh_sources, bootstyle="secondary", page_bg=self.card_fill,
+        )
+        refresh_btn.grid(row=1, column=2, padx=(10, 0), pady=(0, 8))
+        self._card_buttons.append(refresh_btn)
 
-        ttk.Label(audio_frame, text="Bitrate (kbps):").grid(row=1, column=0, sticky="w", padx=8, pady=4)
+        ttk.Label(audio_body, text="Bitrate (kbps):", style="Card.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, 10), pady=(0, 8),
+        )
         saved_bitrate = str(self.config_data.get("bitrate", 128))
         bitrate_values = DISCORD_BITRATES if saved_bitrate in DISCORD_BITRATES else DISCORD_BITRATES + [saved_bitrate]
         self.bitrate_var = tk.StringVar(value=saved_bitrate)
         ttk.Combobox(
-            audio_frame, textvariable=self.bitrate_var,
+            audio_body, textvariable=self.bitrate_var,
             values=bitrate_values, state="readonly", width=8,
-        ).grid(row=1, column=1, sticky="w", padx=8, pady=4)
+        ).grid(row=2, column=1, sticky="w", pady=(0, 8))
 
-        ttk.Label(audio_frame, text="Mode:").grid(row=2, column=0, sticky="w", padx=8, pady=4)
+        ttk.Label(audio_body, text="Mode:", style="Card.TLabel").grid(row=3, column=0, sticky="w", padx=(0, 10))
         self.application_var = tk.StringVar(value=self.config_data.get("application", "audio"))
         ttk.Combobox(
-            audio_frame, textvariable=self.application_var,
+            audio_body, textvariable=self.application_var,
             values=["audio", "voip", "lowdelay"], state="readonly", width=15,
-        ).grid(row=2, column=1, sticky="w", padx=8, pady=4)
+        ).grid(row=3, column=1, sticky="w")
 
+        # -- Hero action row (deliberately not a card -- keeps Start/Stop the most
+        # visually prominent thing on the page rather than boxed in with everything
+        # else) -----------------------------------------------------------------
         self.btn_frame = ttk.Frame(self)
-        self.btn_frame.pack(fill="x", **pad)
-        self.stream_btn = ttk.Button(
-            self.btn_frame, text="▶ Start Streaming", command=self._on_stream, state="disabled", bootstyle="success",
+        self.btn_frame.pack(fill="x", padx=PAGE_MARGIN, pady=(0, CARD_GAP))
+        hero_font = (UI_FONT, 12, "bold")
+        hero_padding = (24, 14)
+        self.stream_btn = RoundedButton(
+            self.btn_frame, "▶  Start Streaming", command=self._on_stream, state="disabled", bootstyle="success",
+            page_bg=self.page_bg, font=hero_font, padding=hero_padding,
         )
-        self.stop_btn = ttk.Button(
-            self.btn_frame, text="■ Stop", command=self._on_stop, state="disabled", bootstyle="danger",
+        self.stop_btn = RoundedButton(
+            self.btn_frame, "■  Stop", command=self._on_stop, state="disabled", bootstyle="danger",
+            page_bg=self.page_bg, font=hero_font, padding=hero_padding,
         )
+        self._page_buttons.extend([self.stream_btn, self.stop_btn])
         self._layout_action_buttons(self.winfo_width())
 
-        log_frame = ttk.LabelFrame(self, text="Status")
-        log_frame.pack(fill="both", expand=True, **pad)
-        self.log_text = tk.Text(log_frame, height=12, wrap="word", borderwidth=0, highlightthickness=1)
+        # -- Card 4: Status -------------------------------------------------------
+        status_body = self._make_card("Status", expand=True)
+        self.log_text = tk.Text(
+            status_body, height=10, wrap="word", borderwidth=0, highlightthickness=0, relief="flat",
+        )
         self._recolor_log_text()
-        self.log_text.pack(fill="both", expand=True, padx=6, pady=6)
+        self.log_text.grid(row=1, column=0, columnspan=3, sticky="nsew")
+        status_body.rowconfigure(1, weight=1)
+        status_body.columnconfigure(0, weight=1)
         make_text_readonly(self.log_text)
         self.log_text.bind("<Control-a>", self._select_all_log)
         self.log_text.bind("<Button-3>", self._show_log_context_menu)
@@ -1021,6 +1509,10 @@ class App(ttk.Window):
         self._log_menu = tk.Menu(self, tearoff=0)
         self._log_menu.add_command(label="Copy", command=self._copy_log_selection)
         self._log_menu.add_command(label="Select All", command=self._select_all_log)
+
+        self.update_idletasks()
+        for card in self._cards:
+            card.sync_height()
 
         self._refresh_sources()
 
@@ -1033,10 +1525,10 @@ class App(ttk.Window):
             btn.pack_forget()
 
         if mode == "row":
-            self.stream_btn.pack(side="left", padx=6)
-            self.stop_btn.pack(side="left", padx=6)
+            self.stream_btn.pack(side="left", fill="x", expand=True, padx=6)
+            self.stop_btn.pack(side="left", fill="x", expand=True, padx=6)
         else:
-            self.stream_btn.pack(fill="x", padx=6, pady=(0, 4))
+            self.stream_btn.pack(fill="x", padx=6, pady=(0, 6))
             self.stop_btn.pack(fill="x", padx=6, pady=(0, 4))
 
         self._button_layout_mode = mode
@@ -1053,71 +1545,61 @@ class App(ttk.Window):
         self.log_text.configure(
             background=colors.inputbg, foreground=colors.inputfg, insertbackground=colors.fg,
             selectbackground=colors.selectbg, selectforeground=colors.selectfg,
-            highlightbackground=colors.border,
+            font=(MONO_FONT, 10),
         )
+        self.log_text.tag_configure("log-success", foreground=colors.success)
+        self.log_text.tag_configure("log-error", foreground=colors.danger)
 
     def _set_dark_mode(self, dark: bool):
         self.dark_mode = dark
         ttk.Style().theme_use(DARK_THEME if dark else LIGHT_THEME)
         fix_combobox_arrow_centering()
+        self._configure_custom_styles()
+        self.configure(background=self.page_bg)
         self._recolor_log_text()
         if PLATFORM == "windows":
-            self._set_windows_titlebar_dark_mode(dark)
+            set_windows_titlebar_dark_mode(self, dark)
+            # Instructions/Settings are separate native windows with their own
+            # title bars -- each needs this applied individually. Settings is the
+            # only one that can plausibly be open while this fires (it's what
+            # owns the dark-mode toggle), but check both for robustness.
+            for window in (self._instructions_window, self._settings_window):
+                if window is not None and window.winfo_exists():
+                    set_windows_titlebar_dark_mode(window, dark)
         self.config_data["dark_mode"] = dark
         save_config(self.config_data)
 
-    def _set_windows_titlebar_dark_mode(self, dark: bool):
-        """Colors the native Windows title bar via DWM -- ttk theming only affects the
-        client area, not this OS-drawn chrome."""
-        from ctypes import wintypes
-
-        user32 = ctypes.windll.user32
-        user32.GetAncestor.restype = wintypes.HWND
-        user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
-        GA_ROOT = 2
-
-        self.update_idletasks()
-        hwnd = user32.GetAncestor(self.winfo_id(), GA_ROOT)
-        if not hwnd:
-            return
-
-        DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-        DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19  # pre-Windows 10 20H1
-        value = ctypes.c_int(1 if dark else 0)
-        for attr in (DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD):
-            result = ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                hwnd, attr, ctypes.byref(value), ctypes.sizeof(value))
-            if result == 0:
-                break
-
-        # DWM doesn't repaint an already-visible title bar just because the attribute
-        # changed -- SWP_FRAMECHANGED forces it to, without actually moving/resizing.
-        user32.SetWindowPos.argtypes = [
-            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-            ctypes.c_int, ctypes.c_int, ctypes.c_uint,
-        ]
-        SWP_NOMOVE = 0x0002
-        SWP_NOSIZE = 0x0001
-        SWP_NOZORDER = 0x0004
-        SWP_FRAMECHANGED = 0x0020
-        user32.SetWindowPos(
-            hwnd, None, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
-        )
+    @staticmethod
+    def _focus_existing_window(window) -> bool:
+        """If `window` is a still-open Toplevel, brings it to front and returns
+        True. Returns False if it's None or already destroyed, meaning the
+        caller should open a fresh one."""
+        if window is None or not window.winfo_exists():
+            return False
+        window.deiconify()
+        window.lift()
+        window.focus_force()
+        return True
 
     def _show_instructions(self):
+        if self._focus_existing_window(self._instructions_window):
+            return
+
         show_on_startup = self.config_data.get("show_instructions_on_startup", True)
 
         def on_toggle(value: bool):
             self.config_data["show_instructions_on_startup"] = value
             save_config(self.config_data)
 
-        InstructionsWindow(self, show_on_startup, on_toggle)
+        self._instructions_window = InstructionsWindow(self, show_on_startup, on_toggle, self.dark_mode)
 
     def _show_settings(self):
+        if self._focus_existing_window(self._settings_window):
+            return
+
         entries = [("device", value, f"Device: {name}") for value, name in self._last_devices]
         entries += [("app", bundle_id, f"App: {name}") for bundle_id, name in self._last_apps]
-        SettingsWindow(
+        self._settings_window = SettingsWindow(
             self, entries, self.hidden_sources, self._on_hidden_sources_changed,
             self.dark_mode, self._set_dark_mode,
         )
@@ -1130,7 +1612,14 @@ class App(ttk.Window):
 
     # -- Actions ----------------------------------------------------------
     def _append_log(self, msg: str):
-        self.log_text.insert("end", msg + "\n")
+        lowered = msg.lower()
+        if any(word in lowered for word in ("fail", "error", "invalid")):
+            tag = "log-error"
+        elif any(word in lowered for word in ("logged in", "joined", "started", "connected")):
+            tag = "log-success"
+        else:
+            tag = ()
+        self.log_text.insert("end", msg + "\n", tag)
         self.log_text.see("end")
 
     def _select_all_log(self, _event=None):
@@ -1217,7 +1706,7 @@ class App(ttk.Window):
         if not token:
             messagebox.showwarning("Missing token", "Paste your bot token first.")
             return
-        self.connect_btn.config(state="disabled", text="Connecting…")
+        self.connect_btn.config(state="disabled", text="Connecting…", bootstyle="secondary")
         self._save_current_config()
         self.controller.start(token)
 
@@ -1277,7 +1766,7 @@ class App(ttk.Window):
         while not self.state_queue.empty():
             state, payload = self.state_queue.get_nowait()
             if state == "ready":
-                self.connect_btn.config(state="disabled", text="Connected")
+                self.connect_btn.config(state="disabled", text="✓ Connected", bootstyle="success")
                 guilds = self.controller.guilds()
                 self.guild_map = {g.name: g for g in guilds}
                 self.guild_combo["values"] = list(self.guild_map.keys())
@@ -1290,7 +1779,7 @@ class App(ttk.Window):
             elif state == "joined":
                 pass
             elif state == "error":
-                self.connect_btn.config(state="normal", text="Connect")
+                self.connect_btn.config(state="normal", text="Connect", bootstyle="primary")
                 messagebox.showerror("Connection error", payload)
 
         self.after(150, self._poll_queues)
