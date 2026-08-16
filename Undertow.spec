@@ -21,6 +21,7 @@ from version import __version__ as APP_VERSION
 
 nacl_datas, nacl_binaries, nacl_hiddenimports = collect_all("nacl")
 ttkbootstrap_datas, ttkbootstrap_binaries, ttkbootstrap_hiddenimports = collect_all("ttkbootstrap")
+certifi_datas, certifi_binaries, certifi_hiddenimports = collect_all("certifi")
 
 a = Analysis(
     ["gui_app.py"],
@@ -30,13 +31,20 @@ a = Analysis(
         ("resources/undertow-audio-helper", "resources"),
         *nacl_binaries,
         *ttkbootstrap_binaries,
+        *certifi_binaries,
     ],
     datas=[
         ("resources/icon.png", "resources"),
         *nacl_datas,
         *ttkbootstrap_datas,
+        *certifi_datas,
     ],
-    hiddenimports=["_cffi_backend", *nacl_hiddenimports, *ttkbootstrap_hiddenimports],
+    hiddenimports=[
+        "_cffi_backend",
+        *nacl_hiddenimports,
+        *ttkbootstrap_hiddenimports,
+        *certifi_hiddenimports,
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

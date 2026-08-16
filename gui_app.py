@@ -20,6 +20,15 @@ import webbrowser
 from pathlib import Path
 from tkinter import messagebox
 
+import certifi
+
+# Framework/PyInstaller Python builds on macOS do not reliably inherit the
+# system Keychain's root certificates.  aiohttp (used by discord.py) asks
+# OpenSSL for its default CA locations, so point it at the CA bundle that is
+# shipped with the app before importing discord and before any SSL contexts are
+# created.  Preserve an explicit user/admin override (useful for managed Macs).
+os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+
 import discord
 import ttkbootstrap as ttk
 from PIL import Image, ImageDraw, ImageTk
@@ -131,6 +140,10 @@ def fix_combobox_arrow_centering():
 
 
 PLATFORM = "mac" if sys.platform == "darwin" else "windows"
+# Tk's X11-style "hand2" is visually out of place on macOS.  "pointinghand"
+# maps to the native macOS link cursor; keep hand2 for Windows where it is the
+# conventional Tk spelling.
+LINK_CURSOR = "pointinghand" if PLATFORM == "mac" else "hand2"
 CONFIG_DIR = Path.home() / ".undertow"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
@@ -801,7 +814,7 @@ def _render_instructions_page(text: tk.Text, body: str):
         link_count += 1
         tag = f"link{link_count}"
         text.tag_configure(tag, foreground=colors.info, underline=True)
-        text.tag_bind(tag, "<Enter>", lambda _e: text.config(cursor="hand2"))
+        text.tag_bind(tag, "<Enter>", lambda _e: text.config(cursor=LINK_CURSOR))
         text.tag_bind(tag, "<Leave>", lambda _e: text.config(cursor=""))
         text.tag_bind(tag, "<Button-1>", lambda _e, u=url: webbrowser.open(u))
         text.insert("end", label, (line_tag, tag))
@@ -1071,7 +1084,7 @@ class RoundedButton(tk.Canvas):
             parent,
             highlightthickness=0,
             bd=0,
-            cursor="hand2",
+            cursor=LINK_CURSOR,
             takefocus=True,
             autostyle=False,
         )
