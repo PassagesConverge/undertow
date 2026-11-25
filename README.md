@@ -170,6 +170,50 @@ capture on Windows (`native/windows/AudioCaptureHelper.cpp`, requires Windows 10
 That gives you a `.app` (zipped) and a standalone `.exe`, each with FFmpeg baked in,
 built on real macOS/Windows runners — no Windows machine required on your end.
 
+### Microsoft Store package
+
+The Windows workflow also creates an unsigned x64 MSIX in the **Undertow-store**
+workflow artifact, using the reserved name **Undertow Sound Stream**. It is not
+attached to public GitHub Releases. Microsoft signs the package when publishing
+through the Store; the unsigned artifact is not a double-click installer.
+
+The identity is recorded in `native/windows/AppxManifest.xml`. The packaging script
+uses `version.py` to produce a four-part Store version (for example, `1.0.3.0`),
+with the fourth component reserved as zero. Increase the app version for updates.
+The Store package currently targets x64 Windows 11 (build 22000+) because per-app
+process-loopback capture needs a newer API than standard Windows 10 provides.
+
+To build locally on Windows after building `dist/Undertow.exe`, install the
+Windows SDK and run, substituting the installed SDK version:
+
+```powershell
+python native/windows/package_msix.py --makeappx "C:\Program Files (x86)\Windows Kits\10\bin\<SDK version>\x64\makeappx.exe"
+```
+
+The package wraps the existing self-contained EXE, including FFmpeg and the native
+audio helper. Package icons are generated from `resources/icon.png`. The
+`runFullTrust` capability is needed for the Python desktop UI, native audio capture,
+and FFmpeg subprocess; explain these uses in Partner Center if requested.
+
+Before submitting:
+
+- Test a locally signed copy on a clean Windows 11 x64 machine and run the Windows
+  App Certification Kit. Verify Discord setup, audio capture, settings persistence,
+  upgrade, and uninstall. Keep the signing certificate out of the repository.
+- Audit and include third-party license notices and satisfy the exact bundled
+  FFmpeg build's source-distribution requirements. The packaging script does not
+  yet assemble those notices; producing an MSIX alone does not complete this step.
+- Supply a public privacy policy covering audio sent to Discord and locally saved
+  bot tokens/settings, support details, Windows screenshots, listing text, age
+  ratings, and pricing/availability in Partner Center.
+- Provide certification instructions for Discord bot setup and a test server;
+  never embed a real bot token in the package.
+- Upload the `.msix` from **Undertow-store** to the reserved app's submission.
+  Review the submission in Partner Center before publishing.
+
+See Microsoft's [Store readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist)
+and [manual packaging guide](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-manual-conversion).
+
 ### Building locally instead (optional)
 
 ```bash

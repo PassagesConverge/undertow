@@ -128,6 +128,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          architecture: "x64"
 
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
@@ -149,6 +150,8 @@ jobs:
           Copy-Item $exe.FullName resources/ffmpeg-win.exe
 
       - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
       - name: Build per-app audio capture helper DLL (WASAPI process loopback)
         shell: pwsh
@@ -176,6 +179,23 @@ jobs:
           name: Undertow-windows
           path: dist/Undertow.exe
 
+      - name: Package Microsoft Store MSIX
+        shell: pwsh
+        run: |
+          $sdkBin = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $makeAppx = Get-ChildItem "$sdkBin\*\x64\makeappx.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (-not $makeAppx) { throw "Windows SDK MakeAppx.exe not found" }
+          python native/windows/package_msix.py --makeappx $makeAppx.FullName
+          if ($LASTEXITCODE -ne 0) { throw "MSIX packaging failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Undertow-store
+          path: dist/*.msix
+          if-no-files-found: error
+
   # Runs for a real release: either a tag was pushed directly, or this run's
   # workflow_dispatch input carried a version (which `prepare` already turned
   # into a commit + tag push). Plain "Run workflow" with no version input is
@@ -197,5 +217,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.prepare.outputs.version }}
-          files: dist/*
+          # Unsigned Store packages are kept as workflow artifacts, not public downloads.
+          files: |
+            dist/Undertow-mac.zip
+            dist/Undertow.exe
           generate_release_notes: true
