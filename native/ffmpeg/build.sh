@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # macOS: Xcode command line tools, make, pkg-config, python3, curl.
-# Windows: run in MSYS2 MINGW64 with GCC, make, pkgconf, Python, curl, tar, xz.
+# Windows: MSYS2 MINGW64 with GCC, make, pkgconf, Python, curl, tar, xz, diffutils.
 set -euo pipefail
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_dir="$(cd "$script_dir/../.." && pwd)"
