@@ -200,9 +200,9 @@ Before submitting:
 - Test a locally signed copy on a clean Windows 11 x64 machine and run the Windows
   App Certification Kit. Verify Discord setup, audio capture, settings persistence,
   upgrade, and uninstall. Keep the signing certificate out of the repository.
-- Audit and include third-party license notices and satisfy the exact bundled
-  FFmpeg build's source-distribution requirements. The packaging script does not
-  yet assemble those notices; producing an MSIX alone does not complete this step.
+- Keep the matching FFmpeg source archive available alongside every release and
+  include its source link in the Store listing. Review the bundled notices and
+  any distribution/EULA terms before submission.
 - Supply a public privacy policy covering audio sent to Discord and locally saved
   bot tokens/settings, support details, Windows screenshots, listing text, age
   ratings, and pricing/availability in Partner Center.
@@ -218,14 +218,16 @@ and [manual packaging guide](https://learn.microsoft.com/en-us/windows/msix/desk
 
 ```bash
 pip install -r requirements-dev.txt
-# Download a static ffmpeg build once and place it at:
-#   resources/ffmpeg-mac      (macOS, e.g. from evermeet.cx/ffmpeg)
-#   resources/ffmpeg-win.exe  (Windows, e.g. from gyan.dev/ffmpeg/builds)
+# Build the pinned minimal FFmpeg and its source/license artifacts:
+# macOS: requires Xcode command line tools, make, pkg-config, python3, curl.
+# Windows: run this step in MSYS2 MINGW64 (see native/ffmpeg/build.sh).
+bash native/ffmpeg/build.sh
 
 # macOS:
 pyinstaller --windowed --name "Undertow" \
   --icon "resources/icon.icns" \
   --add-binary "resources/ffmpeg-mac:resources" \
+  --add-data "resources/ffmpeg-licenses:resources/ffmpeg-licenses" \
   --add-data "resources/icon.png:resources" gui_app.py
 
 # Windows (run this ON a Windows machine — PyInstaller doesn't cross-compile):
@@ -237,10 +239,50 @@ pyinstaller --windowed --onefile --name "Undertow" ^
   --icon "resources/icon.ico" ^
   --add-binary "resources/ffmpeg-win.exe;resources" ^
   --add-binary "resources/undertow-audio-helper.dll;resources" ^
+  --add-data "resources/ffmpeg-licenses;resources/ffmpeg-licenses" ^
   --add-data "resources/icon.png;resources" gui_app.py
 ```
 
 The output lands in `dist/`.
+
+### Bundled FFmpeg and source distribution
+
+Packaged macOS and Windows builds compile **FFmpeg 9.1** and **Opus 1.6.1** from
+official release archives pinned by SHA-256 in `native/ffmpeg/sources.env`.
+FFmpeg is built under **LGPL-2.1-or-later**; Opus uses its BSD license and published
+patent grants. Undertow invokes a separate FFmpeg executable over pipes, rather
+than linking FFmpeg libraries into the app. The executable statically contains
+FFmpeg's own libraries and Opus; their complete source and rebuild scripts ship
+in the source archive.
+
+The build enables raw PCM decoding, Opus encoding/Ogg output, the audio limiter
+and resampler, and AVFoundation (macOS) or DirectShow (Windows) audio capture.
+GPL, nonfree, version-3-only components, network protocols, and automatic optional
+dependency detection are disabled. H.264/H.265/AAC/MP3 codecs are not enabled.
+`native/ffmpeg/verify.py` checks the binary's license/configuration, codec allowlist,
+capture backend, and the GUI's PCM-to-Opus pipeline before packaging.
+
+Each build produces `Undertow-ffmpeg-sources-mac.tar.gz` or
+`Undertow-ffmpeg-sources-windows.tar.gz`. These contain the exact upstream source
+archives (including their licenses), build scripts, configure commands, toolchain
+details, configuration logs, binary/source hashes, and an empty `changes.diff`
+recording that upstream sources are unmodified. GitHub releases attach both source
+archives alongside the apps; development runs provide matching Actions artifacts.
+Retain the source archive for every distributed binary, including Store releases.
+The scripts record enough information to rebuild, but do not promise byte-identical
+output across different compilers or SDK versions.
+
+This software uses code from [FFmpeg](https://ffmpeg.org/) licensed under
+[LGPLv2.1 or later](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html).
+Its corresponding source can be downloaded from the matching
+[release's source assets](https://github.com/PassagesConverge/undertow/releases).
+[Opus licensing information](https://opus-codec.org/license/) is also available.
+The app's **Settings → FFmpeg / Opus licenses and source** window displays bundled
+notices and license texts. These components belong to their respective contributors;
+Undertow claims no ownership of them or restrictions on their modification or
+reverse engineering. Any future EULA and translated download pages must preserve
+those rights and acknowledgments. This build configuration does not itself establish
+patent clearance in every distribution jurisdiction.
 
 ### What the end user actually has to do
 

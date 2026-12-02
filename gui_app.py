@@ -959,6 +959,35 @@ class SettingsWindow(tk.Toplevel):
         bottom.pack(fill="x", padx=10, pady=(0, 10))
         ttk.Button(bottom, text="Done", command=self._on_done).pack(side="right")
         ttk.Label(bottom, text=f"Undertow v{APP_VERSION} ({APP_BUILD})", bootstyle="secondary").pack(side="left")
+        ttk.Button(self, text="FFmpeg / Opus licenses and source", command=self._show_audio_licenses).pack(
+            anchor="w", padx=10, pady=(0, 10),
+        )
+
+    def _show_audio_licenses(self):
+        window = tk.Toplevel(self)
+        window.title("Audio component licenses")
+        window.geometry("680x480")
+        text = tk.Text(window, wrap="word", padx=12, pady=12)
+        scrollbar = ttk.Scrollbar(window, command=text.yview)
+        text.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        text.pack(fill="both", expand=True)
+        directory = Path(resource_path("resources/ffmpeg-licenses"))
+        if directory.is_dir():
+            files = sorted(directory.iterdir(), key=lambda p: (p.name != "NOTICE.txt", p.name))
+            for path in files:
+                if path.is_file():
+                    text.insert("end", f"{path.name}\n\n{path.read_text(encoding='utf-8')}\n\n")
+        else:
+            text.insert("end", "No bundled FFmpeg license records found. Development builds may use a system FFmpeg; check that installation's license.")
+        text.configure(state="disabled")
+        source_url = "https://github.com/PassagesConverge/undertow/releases"
+        metadata = directory / "build.json"
+        if metadata.is_file():
+            source_url = json.loads(metadata.read_text(encoding="utf-8"))["source_url"]
+        ttk.Button(window, text="Download corresponding source", command=lambda: webbrowser.open(
+            source_url
+        )).pack(pady=8)
 
     def _on_done(self):
         hidden = {key for key, var in self.vars.items() if not var.get()}

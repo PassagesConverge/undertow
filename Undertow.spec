@@ -35,6 +35,7 @@ a = Analysis(
     ],
     datas=[
         ("resources/icon.png", "resources"),
+        ("resources/ffmpeg-licenses", "resources/ffmpeg-licenses"),
         *nacl_datas,
         *ttkbootstrap_datas,
         *certifi_datas,

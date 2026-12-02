@@ -91,12 +91,18 @@ jobs:
           sed -i.bak "s/^__build__ = \".*\"/__build__ = \"$SHA\"/" version.py
           rm -f version.py.bak
 
-      - name: Download static ffmpeg (mac)
+      - name: Build minimal LGPL FFmpeg (mac)
+        env:
+          UNDERTOW_RELEASE_VERSION: ${{ needs.prepare.outputs.is_release == 'true' && needs.prepare.outputs.version || '' }}
         run: |
-          curl -L -o ffmpeg.zip https://evermeet.cx/ffmpeg/getrelease/zip
-          unzip ffmpeg.zip -d resources
-          mv resources/ffmpeg resources/ffmpeg-mac
-          chmod +x resources/ffmpeg-mac
+          brew install pkg-config
+          bash native/ffmpeg/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Undertow-ffmpeg-sources-mac
+          path: dist/Undertow-ffmpeg-sources-mac.tar.gz
+          if-no-files-found: error
 
       - name: Build per-app audio capture helper (Swift/ScreenCaptureKit)
         run: native/mac/build.sh
@@ -140,14 +146,25 @@ jobs:
           (Get-Content version.py) -replace '^__build__ = ".*"', "__build__ = `"$sha`"" |
             Set-Content version.py
 
-      - name: Download static ffmpeg (windows)
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ffmpeg.zip
-          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_extracted
-          $exe = Get-ChildItem -Path ffmpeg_extracted -Recurse -Filter ffmpeg.exe | Select-Object -First 1
-          New-Item -ItemType Directory -Force -Path resources
-          Copy-Item $exe.FullName resources/ffmpeg-win.exe
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            make pkgconf python curl tar xz
+            mingw-w64-x86_64-gcc
+
+      - name: Build minimal LGPL FFmpeg (windows)
+        env:
+          UNDERTOW_RELEASE_VERSION: ${{ needs.prepare.outputs.is_release == 'true' && needs.prepare.outputs.version || '' }}
+        shell: msys2 {0}
+        run: bash native/ffmpeg/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Undertow-ffmpeg-sources-windows
+          path: dist/Undertow-ffmpeg-sources-windows.tar.gz
+          if-no-files-found: error
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -169,6 +186,7 @@ jobs:
             --add-binary "resources/undertow-audio-helper.dll;resources" `
             --add-data "resources/icon.png;resources" `
             --add-data "resources/icon.ico;resources" `
+            --add-data "resources/ffmpeg-licenses;resources/ffmpeg-licenses" `
             --collect-all nacl `
             --collect-all ttkbootstrap `
             --hidden-import _cffi_backend `
@@ -221,4 +239,10 @@ jobs:
           files: |
             dist/Undertow-mac.zip
             dist/Undertow.exe
+            dist/Undertow-ffmpeg-sources-*.tar.gz
+          body: |
+            Undertow uses FFmpeg under LGPL-2.1-or-later and Opus under its BSD license.
+            The matching source archives, build instructions and license notices are attached
+            as Undertow-ffmpeg-sources-mac.tar.gz and Undertow-ffmpeg-sources-windows.tar.gz.
+            FFmpeg: https://ffmpeg.org/ — license: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
           generate_release_notes: true
