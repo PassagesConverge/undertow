@@ -31,6 +31,19 @@ def package(work, platform, ffmpeg_version, opus_version):
     shutil.copy2(opus / "COPYING", notices / "Opus-COPYING.txt")
     for patent_file in opus.glob("PATENTS*"):
         shutil.copy2(patent_file, notices / patent_file.name)
+    if platform == "windows":
+        # GCC's runtime exception permits this use; keep its terms and MinGW's notices.
+        runtime_licenses = Path(os.environ["MINGW_PREFIX"]) / "share/licenses"
+        gcc_licenses = runtime_licenses / "libgcc"
+        if not gcc_licenses.is_dir():
+            gcc_licenses = runtime_licenses / "gcc-libs"
+        for directory in (gcc_licenses, runtime_licenses / "crt", runtime_licenses / "winpthreads"):
+            if not directory.is_dir():
+                raise FileNotFoundError(f"Missing compiler runtime notices: {directory}")
+            for path in directory.rglob("*"):
+                if path.is_file():
+                    name = "-".join(path.relative_to(directory).parts)
+                    shutil.copy2(path, notices / f"Windows-{directory.name}-{name}")
     archive_name = f"Undertow-ffmpeg-sources-{platform}.tar.gz"
     repository = "https://github.com/PassagesConverge/undertow"
     release_version = os.environ.get("UNDERTOW_RELEASE_VERSION")
@@ -53,6 +66,7 @@ def package(work, platform, ffmpeg_version, opus_version):
         "FFmpeg runs as a separate executable; Undertow does not link against its libraries.\n"
         "Copyright remains with the FFmpeg and Opus contributors; Undertow claims no ownership of their code.\n"
         "No restrictions on modification or reverse engineering of these components are imposed by Undertow.\n"
+        "Windows builds also include MinGW/GCC runtime notices, including the GCC Runtime Library Exception.\n"
         "FFmpeg: https://ffmpeg.org/  Opus: https://opus-codec.org/\n"
         "Exact source archives, build instructions and patches accompany each release as Undertow-ffmpeg-sources-*.tar.gz:\n"
         f"{source_url}\n"

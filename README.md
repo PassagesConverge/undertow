@@ -260,7 +260,9 @@ and resampler, and AVFoundation (macOS) or DirectShow (Windows) audio capture.
 GPL, nonfree, version-3-only components, network protocols, and automatic optional
 dependency detection are disabled. H.264/H.265/AAC/MP3 codecs are not enabled.
 `native/ffmpeg/verify.py` checks the binary's license/configuration, codec allowlist,
-capture backend, and the GUI's PCM-to-Opus pipeline before packaging.
+system-only dynamic dependencies, capture backend, and the GUI's PCM-to-Opus
+pipeline before packaging. Windows bundles also include the compiler runtime
+notices, including the GCC Runtime Library Exception.
 
 Each build produces `Undertow-ffmpeg-sources-mac.tar.gz` or
 `Undertow-ffmpeg-sources-windows.tar.gz`. These contain the exact upstream source

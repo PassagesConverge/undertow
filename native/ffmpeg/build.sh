@@ -59,6 +59,7 @@ fi
   printf 'FFmpeg configure:'; printf ' %q' "${ffmpeg_args[@]}"; printf '\n'
   cc --version
   make --version
+  if [[ "$platform" == windows ]]; then pacman -Q; fi
 } > "$work_dir/BUILD.txt"
 (
   cd "$work_dir/opus-$OPUS_VERSION"

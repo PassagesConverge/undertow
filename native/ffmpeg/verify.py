@@ -29,6 +29,22 @@ def verify(binary, device):
         raise ValueError(f"Unexpected decoders: {decoders}")
     if not re.search(rf"\b{re.escape(device)}\b", output(binary, "-devices")):
         raise ValueError(f"Missing audio capture device: {device}")
+    # A runner's installed libraries must not hide missing end-user dependencies.
+    if device == "avfoundation":
+        linked = subprocess.check_output(["otool", "-L", str(binary)], text=True)
+        libraries = [line.strip().split(" (", 1)[0] for line in linked.splitlines()[1:]]
+        if any(not lib.startswith(("/usr/lib/", "/System/Library/")) for lib in libraries):
+            raise ValueError(f"Unexpected non-system dylib dependency: {libraries}")
+    else:
+        linked = subprocess.check_output(["objdump", "-p", str(binary)], text=True)
+        libraries = set(re.findall(r"DLL Name:\s+(\S+)", linked))
+        allowed_dlls = {
+            "kernel32.dll", "msvcrt.dll", "ucrtbase.dll", "advapi32.dll", "bcrypt.dll",
+            "ole32.dll", "oleaut32.dll", "user32.dll", "gdi32.dll", "shell32.dll",
+            "shlwapi.dll", "winmm.dll", "avicap32.dll", "vfw32.dll", "ws2_32.dll",
+        }
+        if not libraries or any(lib.lower() not in allowed_dlls and not lib.lower().startswith("api-ms-win-") for lib in libraries):
+            raise ValueError(f"Unexpected non-system DLL dependency: {libraries}")
     # 1 second, 48 kHz stereo f32le. Include the exact limiter and Opus flags used by the GUI.
     pcm = b"".join(struct.pack("<ff", *( [0.25 * math.sin(2 * math.pi * 440 * n / 48000)] * 2)) for n in range(48000))
     for application in ("audio", "voip", "lowdelay"):
@@ -40,7 +56,7 @@ def verify(binary, device):
         ], input=pcm, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         if not result.stdout.startswith(b"OggS") or b"OpusHead" not in result.stdout or len(result.stdout) < 1000:
             raise ValueError("FFmpeg did not produce an Ogg Opus audio stream")
-    print("PASS: LGPL build, codec allowlist, capture backend, PCM/limiter/Opus pipeline")
+    print("PASS: LGPL build, codec allowlist, system-only dependencies, capture backend, PCM/limiter/Opus pipeline")
 
 
 if __name__ == "__main__":
