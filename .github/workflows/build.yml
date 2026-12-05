@@ -107,9 +107,10 @@ jobs:
       - name: Build per-app audio capture helper (Swift/ScreenCaptureKit)
         run: native/mac/build.sh
 
-      - name: Test macOS permission handling
+      - name: Test macOS permissions and Discord audio pipeline
         env:
           UNDERTOW_TEST_AUDIO_HELPER: resources/undertow-audio-helper
+          UNDERTOW_TEST_FFMPEG: resources/ffmpeg-mac
         run: python -m unittest discover -s tests -v
 
       - name: Build .app with PyInstaller
@@ -164,6 +165,11 @@ jobs:
           UNDERTOW_RELEASE_VERSION: ${{ needs.prepare.outputs.is_release == 'true' && needs.prepare.outputs.version || '' }}
         shell: msys2 {0}
         run: bash native/ffmpeg/build.sh
+
+      - name: Test Windows Discord audio pipeline
+        env:
+          UNDERTOW_TEST_FFMPEG: resources/ffmpeg-win.exe
+        run: python -m unittest discover -s tests -v
 
       - uses: actions/upload-artifact@v4
         with:

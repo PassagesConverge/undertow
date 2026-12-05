@@ -263,6 +263,9 @@ dependency detection are disabled. H.264/H.265/AAC/MP3 codecs are not enabled.
 system-only dynamic dependencies, capture backend, and the GUI's PCM-to-Opus
 pipeline before packaging. Windows bundles also include the compiler runtime
 notices, including the GCC Runtime Library Exception.
+The enabled local I/O protocols are `pipe` and `fd`: FFmpeg 9.1 uses `fd` for
+the standard-input `-` argument passed by discord.py. Both platform builds also
+test encoding through `discord.FFmpegOpusAudio` without connecting to Discord.
 
 Each build produces `Undertow-ffmpeg-sources-mac.tar.gz` or
 `Undertow-ffmpeg-sources-windows.tar.gz`. These contain the exact upstream source

@@ -50,7 +50,9 @@ def verify(binary, device):
     for application in ("audio", "voip", "lowdelay"):
         result = subprocess.run([
             str(binary), "-hide_banner", "-loglevel", "error", "-f", "f32le", "-ar", "48000", "-ac", "2",
-            "-i", "pipe:0", "-vn", "-af", "alimiter=limit=0.9:attack=5:release=200:asc=true:level=false",
+            # discord.py passes '-' for piped input. FFmpeg 9.1 resolves it to
+            # fd:, not pipe:0; exercise that alias so missing fd support fails CI.
+            "-i", "-", "-vn", "-af", "alimiter=limit=0.9:attack=5:release=200:asc=true:level=false",
             "-c:a", "libopus", "-b:a", "128k", "-application", application,
             "-vbr", "on", "-compression_level", "10", "-f", "opus", "pipe:1",
         ], input=pcm, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)

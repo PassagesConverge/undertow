@@ -43,7 +43,7 @@ ffmpeg_args=(
   --disable-ffplay --disable-ffprobe --disable-x86asm --enable-ffmpeg
   --enable-libopus --enable-encoder=libopus
   --enable-decoder=pcm_f32le,pcm_f64le,pcm_s16le,pcm_s24le,pcm_s32le,pcm_u8
-  --enable-demuxer=pcm_f32le --enable-muxer=opus --enable-protocol=pipe
+  --enable-demuxer=pcm_f32le --enable-muxer=opus --enable-protocol=pipe,fd
   --enable-filter=alimiter,aresample,aformat,anull,atrim
   --enable-indev="$device" --pkg-config-flags=--static
 )
