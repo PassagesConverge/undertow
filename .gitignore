@@ -19,6 +19,7 @@ dist/
 # Downloaded ffmpeg binaries (fetched fresh by CI, or by you locally)
 resources/ffmpeg-mac
 resources/ffmpeg-win.exe
+resources/ffmpeg-licenses/
 
 # Generated at build time by native/windows/make_version_file.py
 resources/windows-version-info.txt

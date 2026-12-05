@@ -170,18 +170,70 @@ capture on Windows (`native/windows/AudioCaptureHelper.cpp`, requires Windows 10
 That gives you a `.app` (zipped) and a standalone `.exe`, each with FFmpeg baked in,
 built on real macOS/Windows runners — no Windows machine required on your end.
 
+### Microsoft Store package
+
+The Windows workflow also creates an unsigned x64 MSIX in the **Undertow-store**
+workflow artifact, using the reserved name **Undertow Sound Stream**. The artifact
+also includes matching sources, notices, identity/checksum records and submission
+drafts from [`docs/store`](docs/store/SUBMISSION.md). It is not
+attached to public GitHub Releases. Microsoft signs the package when publishing
+through the Store; the unsigned artifact is not a double-click installer.
+
+The identity is recorded in `native/windows/AppxManifest.xml`. The packaging script
+uses `version.py` to produce a four-part Store version (for example, `1.0.3.0`),
+with the fourth component reserved as zero. Increase the app version for updates.
+For a Store candidate, run the workflow on `main` with `store_candidate` enabled
+and leave the release version input blank. This builds the current `version.py`
+without publishing a release. Publish the exact matching source archive at the
+versioned release URL in `BUILD.json` before submitting that candidate to the Store.
+The Store package currently targets x64 Windows 11 (build 22000+) because per-app
+process-loopback capture needs a newer API than standard Windows 10 provides.
+
+To build locally on Windows after building `dist/Undertow.exe`, install the
+Windows SDK and run, substituting the installed SDK version:
+
+```powershell
+python native/windows/package_msix.py --makeappx "C:\Program Files (x86)\Windows Kits\10\bin\<SDK version>\x64\makeappx.exe"
+```
+
+The package wraps the existing self-contained EXE, including FFmpeg and the native
+audio helper. Package icons are generated from `resources/icon.png`. The
+`runFullTrust` capability is needed for the Python desktop UI, native audio capture,
+and FFmpeg subprocess; explain these uses in Partner Center if requested.
+
+Before submitting:
+
+- Test a locally signed copy on a clean Windows 11 x64 machine and run the Windows
+  App Certification Kit. Verify Discord setup, audio capture, settings persistence,
+  upgrade, and uninstall. Keep the signing certificate out of the repository.
+- Keep the matching FFmpeg source archive available alongside every release and
+  include its source link in the Store listing. Review the bundled notices and
+  any distribution/EULA terms before submission.
+- Supply a public privacy policy covering audio sent to Discord and locally saved
+  bot tokens/settings, support details, Windows screenshots, listing text, age
+  ratings, and pricing/availability in Partner Center.
+- Provide certification instructions for Discord bot setup and a test server;
+  never embed a real bot token in the package.
+- Upload the `.msix` from **Undertow-store** to the reserved app's submission.
+  Review the submission in Partner Center before publishing.
+
+See Microsoft's [Store readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist)
+and [manual packaging guide](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-manual-conversion).
+
 ### Building locally instead (optional)
 
 ```bash
 pip install -r requirements-dev.txt
-# Download a static ffmpeg build once and place it at:
-#   resources/ffmpeg-mac      (macOS, e.g. from evermeet.cx/ffmpeg)
-#   resources/ffmpeg-win.exe  (Windows, e.g. from gyan.dev/ffmpeg/builds)
+# Build the pinned minimal FFmpeg and its source/license artifacts:
+# macOS: requires Xcode command line tools, make, pkg-config, python3, curl.
+# Windows: run this step in MSYS2 UCRT64 (see native/ffmpeg/build.sh).
+bash native/ffmpeg/build.sh
 
 # macOS:
 pyinstaller --windowed --name "Undertow" \
   --icon "resources/icon.icns" \
   --add-binary "resources/ffmpeg-mac:resources" \
+  --add-data "resources/ffmpeg-licenses:resources/ffmpeg-licenses" \
   --add-data "resources/icon.png:resources" gui_app.py
 
 # Windows (run this ON a Windows machine — PyInstaller doesn't cross-compile):
@@ -193,10 +245,55 @@ pyinstaller --windowed --onefile --name "Undertow" ^
   --icon "resources/icon.ico" ^
   --add-binary "resources/ffmpeg-win.exe;resources" ^
   --add-binary "resources/undertow-audio-helper.dll;resources" ^
+  --add-data "resources/ffmpeg-licenses;resources/ffmpeg-licenses" ^
   --add-data "resources/icon.png;resources" gui_app.py
 ```
 
 The output lands in `dist/`.
+
+### Bundled FFmpeg and source distribution
+
+Packaged macOS and Windows builds compile **FFmpeg 9.1** and **Opus 1.6.1** from
+official release archives pinned by SHA-256 in `native/ffmpeg/sources.env`.
+FFmpeg is built under **LGPL-2.1-or-later**; Opus uses its BSD license and published
+patent grants. Undertow invokes a separate FFmpeg executable over pipes, rather
+than linking FFmpeg libraries into the app. The executable statically contains
+FFmpeg's own libraries and Opus; their complete source and rebuild scripts ship
+in the source archive.
+
+The build enables raw PCM decoding, Opus encoding/Ogg output, the audio limiter
+and resampler, and AVFoundation (macOS) or DirectShow (Windows) audio capture.
+GPL, nonfree, version-3-only components, network protocols, and automatic optional
+dependency detection are disabled. H.264/H.265/AAC/MP3 codecs are not enabled.
+`native/ffmpeg/verify.py` checks the binary's license/configuration, codec allowlist,
+system-only dynamic dependencies, capture backend, and the GUI's PCM-to-Opus
+pipeline before packaging. Windows bundles also include the compiler runtime
+notices, including the GCC Runtime Library Exception.
+The enabled local I/O protocols are `pipe` and `fd`: FFmpeg 9.1 uses `fd` for
+the standard-input `-` argument passed by discord.py. Both platform builds also
+test encoding through `discord.FFmpegOpusAudio` without connecting to Discord.
+
+Each build produces `Undertow-ffmpeg-sources-mac.tar.gz` or
+`Undertow-ffmpeg-sources-windows.tar.gz`. These contain the exact upstream source
+archives (including their licenses), build scripts, configure commands, toolchain
+details, configuration logs, binary/source hashes, and an empty `changes.diff`
+recording that upstream sources are unmodified. GitHub releases attach both source
+archives alongside the apps; development runs provide matching Actions artifacts.
+Retain the source archive for every distributed binary, including Store releases.
+The scripts record enough information to rebuild, but do not promise byte-identical
+output across different compilers or SDK versions.
+
+This software uses code from [FFmpeg](https://ffmpeg.org/) licensed under
+[LGPLv2.1 or later](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html).
+Its corresponding source can be downloaded from the matching
+[release's source assets](https://github.com/PassagesConverge/undertow/releases).
+[Opus licensing information](https://opus-codec.org/license/) is also available.
+The app's **Settings → FFmpeg / Opus licenses and source** window displays bundled
+notices and license texts. These components belong to their respective contributors;
+Undertow claims no ownership of them or restrictions on their modification or
+reverse engineering. Any future EULA and translated download pages must preserve
+those rights and acknowledgments. This build configuration does not itself establish
+patent clearance in every distribution jurisdiction.
 
 ### What the end user actually has to do
 
@@ -205,6 +302,31 @@ The output lands in `dist/`.
    directly, no driver install needed. Click Stream.
 
 No Python, no FFmpeg install, no terminal, no virtual audio driver.
+
+On macOS, listing apps and refreshing sources do not request screen-recording
+permission. Starting per-app capture uses ScreenCaptureKit and may prompt for
+**Screen & System Audio Recording** access. If access is denied, use Undertow's
+**Settings → Audio permissions…** button, enable Undertow, and quit/reopen it if
+macOS requests that. Undertow logs capture errors without adding a second permission
+dialog. Only audio is sent to Discord.
+
+Development Mac builds use ad-hoc signatures. After replacing the app with a new
+build, macOS can retain permission for the old signature even while the Undertow
+switch appears enabled. Quit Undertow, run the following in Terminal, then reopen
+the app from `/Applications`, start capture, and grant access again:
+
+```sh
+tccutil reset ScreenCapture com.passagesconverge.undertow
+```
+
+This resets only Undertow's screen-capture authorization. A stable Apple signing
+identity is needed to preserve authorization reliably across updates. The build
+verifies signatures before packaging and after extracting the ZIP, which preserves
+the symlinks required by the app's embedded frameworks.
+
+To share an error, click **Copy Log** in the Status panel. You can also select log
+text and use **Command-C** on macOS or **Ctrl-C** on Windows; the context menu
+offers Copy, Copy Log, and Select All.
 
 A virtual audio driver (VB-Cable on Windows) is only needed for the "Device: ..."
 entries — e.g. capturing the whole system output, or the optional trick below for

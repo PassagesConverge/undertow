@@ -512,18 +512,24 @@ class BotController:
         self.voice_client = None
         self.thread = None
         self.audio_helper_proc = None
+        self._closing = threading.Event()
+        self._client_task = None
 
     def log(self, msg: str):
         self.log_queue.put(msg)
 
     def start(self, token: str):
+        if self._closing.is_set() or (self.thread and self.thread.is_alive()):
+            return
         self.thread = threading.Thread(target=self._run, args=(token,), daemon=True)
         self.thread.start()
 
     def _run(self, token: str):
-        self.loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self.loop)
+        asyncio.run(self._run_client(token))
 
+    async def _run_client(self, token: str):
+        self.loop = asyncio.get_running_loop()
+        self._client_task = asyncio.current_task()
         intents = discord.Intents.default()
         intents.guilds = True
         intents.voice_states = True
@@ -535,18 +541,49 @@ class BotController:
             self.state_queue.put(("ready", None))
 
         try:
-            self.loop.run_until_complete(self.client.start(token))
+            if not self._closing.is_set():
+                await self.client.start(token)
+        except asyncio.CancelledError:
+            pass  # Window close cancels login/reconnect as well as active sessions.
         except discord.LoginFailure:
             self.log("Login failed: invalid bot token.")
             self.state_queue.put(("error", "Invalid bot token."))
         except Exception as e:
             self.log(f"Connection error: {e}")
             self.state_queue.put(("error", str(e)))
+        finally:
+            # Keep the loop alive until voice and gateway cleanup finish.
+            self._client_task = None
+            await self._close_connections()
+
+    async def _close_connections(self):
+        try:
+            if self.voice_client:
+                self.voice_client.stop()
+            self._stop_audio_helper()
+        except Exception as e:
+            self.log(f"Audio shutdown error: {e}")
+        try:
+            if self.voice_client:
+                await asyncio.wait_for(self.voice_client.disconnect(force=True), timeout=3)
+        except Exception as e:
+            self.log(f"Voice disconnect error: {e}")
+        finally:
+            self.voice_client = None
+            if self.client:
+                try:
+                    await asyncio.wait_for(self.client.close(), timeout=3)
+                except Exception as e:
+                    self.log(f"Bot shutdown error: {e}")
 
     def _run_coro(self, coro):
-        if not self.loop:
+        if self._closing.is_set() or not self.loop or not self.loop.is_running():
+            coro.close()
             return
-        asyncio.run_coroutine_threadsafe(coro, self.loop)
+        try:
+            asyncio.run_coroutine_threadsafe(coro, self.loop)
+        except RuntimeError:
+            coro.close()  # The loop can finish between the check and scheduling.
 
     def guilds(self):
         return list(self.client.guilds) if self.client else []
@@ -609,7 +646,12 @@ class BotController:
                     self.log(
                         "Audio capture failed: Undertow needs Screen Recording "
                         "permission. Enable it in System Settings > Privacy & "
-                        "Security > Screen Recording, then try again."
+                        "Security > Screen & System Audio Recording, then quit "
+                        "and reopen Undertow. The Audio permissions button in "
+                        "Undertow Settings opens that page. If Undertow is already "
+                        "enabled after installing a new development build, quit it "
+                        "and run: tccutil reset ScreenCapture com.passagesconverge.undertow "
+                        "— then reopen it and grant access again."
                     )
                 elif err:
                     self.log(f"[audio helper] {err}")
@@ -743,25 +785,20 @@ class BotController:
         self._run_coro(_dc())
 
     def shutdown(self):
+        first_request = not self._closing.is_set()
+        self._closing.set()
+        if first_request and self.loop and self._client_task:
+            try:
+                self.loop.call_soon_threadsafe(
+                    lambda: self._client_task.cancel() if self._client_task else None
+                )
+            except RuntimeError:
+                pass  # Already closed after a failed login or connection loss.
+        if self.thread and self.thread is not threading.current_thread():
+            self.thread.join(timeout=10)
+            if self.thread.is_alive():
+                self.log("Bot shutdown timed out; Discord may take time to show it offline.")
         self._stop_audio_helper()
-        if not self.loop:
-            return
-
-        async def _shutdown():
-            if self.voice_client:
-                try:
-                    await self.voice_client.disconnect()
-                except Exception:
-                    pass
-                self.voice_client = None
-            if self.client:
-                await self.client.close()
-
-        future = asyncio.run_coroutine_threadsafe(_shutdown(), self.loop)
-        try:
-            future.result(timeout=5)
-        except Exception:
-            pass
 
 
 # --------------------------------------------------------------------------
@@ -959,6 +996,39 @@ class SettingsWindow(tk.Toplevel):
         bottom.pack(fill="x", padx=10, pady=(0, 10))
         ttk.Button(bottom, text="Done", command=self._on_done).pack(side="right")
         ttk.Label(bottom, text=f"Undertow v{APP_VERSION} ({APP_BUILD})", bootstyle="secondary").pack(side="left")
+        ttk.Button(self, text="FFmpeg / Opus licenses and source", command=self._show_audio_licenses).pack(
+            anchor="w", padx=10, pady=(0, 10),
+        )
+        if PLATFORM == "mac":
+            ttk.Button(self, text="Audio permissions…", command=lambda: subprocess.run(
+                ["open", SCREEN_RECORDING_SETTINGS_URL], check=False,
+            )).pack(anchor="w", padx=10, pady=(0, 10))
+
+    def _show_audio_licenses(self):
+        window = tk.Toplevel(self)
+        window.title("Audio component licenses")
+        window.geometry("680x480")
+        text = tk.Text(window, wrap="word", padx=12, pady=12)
+        scrollbar = ttk.Scrollbar(window, command=text.yview)
+        text.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        text.pack(fill="both", expand=True)
+        directory = Path(resource_path("resources/ffmpeg-licenses"))
+        if directory.is_dir():
+            files = sorted(directory.iterdir(), key=lambda p: (p.name != "NOTICE.txt", p.name))
+            for path in files:
+                if path.is_file():
+                    text.insert("end", f"{path.name}\n\n{path.read_text(encoding='utf-8')}\n\n")
+        else:
+            text.insert("end", "No bundled FFmpeg license records found. Development builds may use a system FFmpeg; check that installation's license.")
+        text.configure(state="disabled")
+        source_url = "https://github.com/PassagesConverge/undertow/releases"
+        metadata = directory / "build.json"
+        if metadata.is_file():
+            source_url = json.loads(metadata.read_text(encoding="utf-8"))["source_url"]
+        ttk.Button(window, text="Download corresponding source", command=lambda: webbrowser.open(
+            source_url
+        )).pack(pady=8)
 
     def _on_done(self):
         hidden = {key for key, var in self.vars.items() if not var.get()}
@@ -1241,7 +1311,6 @@ class App(ttk.Window):
         self._last_apps = []     # cache for the Settings window: [(bundle_id, name), ...]
         self.hidden_sources = set(self.config_data.get("hidden_sources", []))
         self._button_layout_mode = None
-        self._permission_prompt_shown = False
         self._cards = []  # RoundedCard instances, recolored together on theme toggle
         self._card_fill_frames = []  # plain tk.Frames tinted to match a card, same deal
         self._card_buttons = []  # RoundedButtons living inside a card (page_bg = card_fill)
@@ -1254,7 +1323,10 @@ class App(ttk.Window):
         fix_combobox_arrow_centering()
         self.bind("<Configure>", self._on_window_resize)
         self.after(150, self._poll_queues)
+        self._closing_ui = False
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        if PLATFORM == "mac":
+            self.createcommand("::tk::mac::Quit", self._on_close)
 
         if self.config_data.get("show_instructions_on_startup", True):
             self.after(300, self._show_instructions)
@@ -1510,6 +1582,7 @@ class App(ttk.Window):
         status_body = self._make_card("Status", expand=True)
         self.log_text = tk.Text(
             status_body, height=10, wrap="word", borderwidth=0, highlightthickness=0, relief="flat",
+            exportselection=False,
         )
         self._recolor_log_text()
         self.log_text.grid(row=1, column=0, columnspan=3, sticky="nsew")
@@ -1517,10 +1590,25 @@ class App(ttk.Window):
         status_body.columnconfigure(0, weight=1)
         make_text_readonly(self.log_text)
         self.log_text.bind("<Control-a>", self._select_all_log)
+        self.log_text.bind("<Control-c>", self._copy_log_selection)
+        self.log_text.bind("<<Copy>>", self._copy_log_selection)
         self.log_text.bind("<Button-3>", self._show_log_context_menu)
+        if PLATFORM == "mac":
+            self.log_text.bind("<Command-a>", self._select_all_log)
+            self.log_text.bind("<Command-c>", self._copy_log_selection)
+            self.log_text.bind("<Button-2>", self._show_log_context_menu)
+            self.log_text.bind("<Control-Button-1>", self._show_log_context_menu)
+
+        copy_log_btn = RoundedButton(
+            status_body, "Copy Log", command=self._copy_full_log,
+            bootstyle="secondary", page_bg=self.card_fill,
+        )
+        copy_log_btn.grid(row=0, column=2, sticky="e", pady=(0, 12))
+        self._card_buttons.append(copy_log_btn)
 
         self._log_menu = tk.Menu(self, tearoff=0)
         self._log_menu.add_command(label="Copy", command=self._copy_log_selection)
+        self._log_menu.add_command(label="Copy Log", command=self._copy_full_log)
         self._log_menu.add_command(label="Select All", command=self._select_all_log)
 
         self.update_idletasks()
@@ -1636,19 +1724,29 @@ class App(ttk.Window):
         self.log_text.see("end")
 
     def _select_all_log(self, _event=None):
-        self.log_text.tag_add("sel", "1.0", "end")
+        self.log_text.focus_set()
+        self.log_text.tag_add("sel", "1.0", "end-1c")
         return "break"
 
-    def _copy_log_selection(self):
+    def _copy_log_selection(self, _event=None):
         try:
             selected = self.log_text.get("sel.first", "sel.last")
         except tk.TclError:
-            return
+            return "break"
         self.clipboard_clear()
         self.clipboard_append(selected)
+        return "break"
+
+    def _copy_full_log(self):
+        self.clipboard_clear()
+        self.clipboard_append(self.log_text.get("1.0", "end-1c"))
 
     def _show_log_context_menu(self, event):
-        self._log_menu.tk_popup(event.x_root, event.y_root)
+        try:
+            self._log_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._log_menu.grab_release()
+        return "break"
 
     def _refresh_sources(self):
         # list_audio_devices()/list_running_apps() shell out to ffmpeg and the
@@ -1700,19 +1798,10 @@ class App(ttk.Window):
 
         self._append_log(f"Found {len(devices)} audio device(s), {len(apps)} running app(s).")
 
-        if permission_denied and not self._permission_prompt_shown:
-            self._permission_prompt_shown = True
-            self._prompt_screen_recording_permission()
-
-    def _prompt_screen_recording_permission(self):
-        if messagebox.askyesno(
-            "Screen Recording permission needed",
-            "To capture audio from a specific app, Undertow needs Screen "
-            "Recording permission (macOS gates per-app audio capture behind "
-            "it, the same as screen capture).\n\n"
-            "Open System Settings > Privacy & Security > Screen Recording now?",
-        ):
-            subprocess.run(["open", SCREEN_RECORDING_SETTINGS_URL])
+        if permission_denied:
+            # Older development helpers may still ask for capture permission on
+            # discovery. Never layer an Undertow dialog over macOS's consent UI.
+            self._append_log("App discovery failed. Please install the latest Undertow build; audio permissions are available in Settings.")
 
     def _on_connect(self):
         token = self.token_var.get().strip()
@@ -1798,10 +1887,22 @@ class App(ttk.Window):
         self.after(150, self._poll_queues)
 
     def _on_close(self):
-        self._save_current_config()
-        self.controller.shutdown()
-        self.destroy()
+        if self._closing_ui:
+            return
+        self._closing_ui = True
+        try:
+            self._save_current_config()
+        finally:
+            # Configuration write failures must never skip bot cleanup.
+            try:
+                self.controller.shutdown()
+            finally:
+                self.destroy()
 
 
 if __name__ == "__main__":
-    App().mainloop()
+    app = App()
+    try:
+        app.mainloop()
+    finally:
+        app.controller.shutdown()

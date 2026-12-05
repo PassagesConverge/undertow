@@ -4,8 +4,8 @@
 # but as a spec file so it can express things CLI flags can't: bundling both native
 # binaries (ffmpeg-mac and the ScreenCaptureKit helper) plus a stable CFBundleIdentifier
 # (TCC -- e.g. Screen Recording permission for the helper -- is granted per bundle ID +
-# signature, so this needs to stay the same across rebuilds or every build would need
-# re-granting).
+# signature). Ad-hoc signatures change across builds, so a stable bundle identifier
+# alone does not preserve permission grants when installing another development build.
 
 import sys
 
@@ -35,6 +35,7 @@ a = Analysis(
     ],
     datas=[
         ("resources/icon.png", "resources"),
+        ("resources/ffmpeg-licenses", "resources/ffmpeg-licenses"),
         *nacl_datas,
         *ttkbootstrap_datas,
         *certifi_datas,
