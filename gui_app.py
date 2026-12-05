@@ -1544,6 +1544,7 @@ class App(ttk.Window):
         status_body = self._make_card("Status", expand=True)
         self.log_text = tk.Text(
             status_body, height=10, wrap="word", borderwidth=0, highlightthickness=0, relief="flat",
+            exportselection=False,
         )
         self._recolor_log_text()
         self.log_text.grid(row=1, column=0, columnspan=3, sticky="nsew")
@@ -1551,10 +1552,25 @@ class App(ttk.Window):
         status_body.columnconfigure(0, weight=1)
         make_text_readonly(self.log_text)
         self.log_text.bind("<Control-a>", self._select_all_log)
+        self.log_text.bind("<Control-c>", self._copy_log_selection)
+        self.log_text.bind("<<Copy>>", self._copy_log_selection)
         self.log_text.bind("<Button-3>", self._show_log_context_menu)
+        if PLATFORM == "mac":
+            self.log_text.bind("<Command-a>", self._select_all_log)
+            self.log_text.bind("<Command-c>", self._copy_log_selection)
+            self.log_text.bind("<Button-2>", self._show_log_context_menu)
+            self.log_text.bind("<Control-Button-1>", self._show_log_context_menu)
+
+        copy_log_btn = RoundedButton(
+            status_body, "Copy Log", command=self._copy_full_log,
+            bootstyle="secondary", page_bg=self.card_fill,
+        )
+        copy_log_btn.grid(row=0, column=2, sticky="e", pady=(0, 12))
+        self._card_buttons.append(copy_log_btn)
 
         self._log_menu = tk.Menu(self, tearoff=0)
         self._log_menu.add_command(label="Copy", command=self._copy_log_selection)
+        self._log_menu.add_command(label="Copy Log", command=self._copy_full_log)
         self._log_menu.add_command(label="Select All", command=self._select_all_log)
 
         self.update_idletasks()
@@ -1670,19 +1686,29 @@ class App(ttk.Window):
         self.log_text.see("end")
 
     def _select_all_log(self, _event=None):
-        self.log_text.tag_add("sel", "1.0", "end")
+        self.log_text.focus_set()
+        self.log_text.tag_add("sel", "1.0", "end-1c")
         return "break"
 
-    def _copy_log_selection(self):
+    def _copy_log_selection(self, _event=None):
         try:
             selected = self.log_text.get("sel.first", "sel.last")
         except tk.TclError:
-            return
+            return "break"
         self.clipboard_clear()
         self.clipboard_append(selected)
+        return "break"
+
+    def _copy_full_log(self):
+        self.clipboard_clear()
+        self.clipboard_append(self.log_text.get("1.0", "end-1c"))
 
     def _show_log_context_menu(self, event):
-        self._log_menu.tk_popup(event.x_root, event.y_root)
+        try:
+            self._log_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._log_menu.grab_release()
+        return "break"
 
     def _refresh_sources(self):
         # list_audio_devices()/list_running_apps() shell out to ffmpeg and the

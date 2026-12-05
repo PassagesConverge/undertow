@@ -301,6 +301,10 @@ permission. Starting per-app capture uses ScreenCaptureKit and may prompt for
 macOS requests that. Undertow logs capture errors without adding a second permission
 dialog. Only audio is sent to Discord.
 
+To share an error, click **Copy Log** in the Status panel. You can also select log
+text and use **Command-C** on macOS or **Ctrl-C** on Windows; the context menu
+offers Copy, Copy Log, and Select All.
+
 A virtual audio driver (VB-Cable on Windows) is only needed for the "Device: ..."
 entries — e.g. capturing the whole system output, or the optional trick below for
 hearing an app in Discord only instead of twice.
