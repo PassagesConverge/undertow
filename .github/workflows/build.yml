@@ -107,6 +107,11 @@ jobs:
       - name: Build per-app audio capture helper (Swift/ScreenCaptureKit)
         run: native/mac/build.sh
 
+      - name: Test macOS permission handling
+        env:
+          UNDERTOW_TEST_AUDIO_HELPER: resources/undertow-audio-helper
+        run: python -m unittest discover -s tests -v
+
       - name: Build .app with PyInstaller
         # Uses Undertow.spec rather than duplicating its flags here -- the
         # spec is the single source of truth for bundling quirks (PyNaCl,

@@ -294,6 +294,13 @@ patent clearance in every distribution jurisdiction.
 
 No Python, no FFmpeg install, no terminal, no virtual audio driver.
 
+On macOS, listing apps and refreshing sources do not request screen-recording
+permission. Starting per-app capture uses ScreenCaptureKit and may prompt for
+**Screen & System Audio Recording** access. If access is denied, use Undertow's
+**Settings → Audio permissions…** button, enable Undertow, and quit/reopen it if
+macOS requests that. Undertow logs capture errors without adding a second permission
+dialog. Only audio is sent to Discord.
+
 A virtual audio driver (VB-Cable on Windows) is only needed for the "Device: ..."
 entries — e.g. capturing the whole system output, or the optional trick below for
 hearing an app in Discord only instead of twice.

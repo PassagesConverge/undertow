@@ -53,30 +53,24 @@ let nonAudioBundleIdDenylist: Set<String> = [
 
 func listApps() async {
     do {
-        let content = try await SCShareableContent.current
-        // SCShareableContent.applications includes every process with any window surface,
-        // which is mostly background agents/XPC helpers a user would never pick. Restrict
-        // to "regular" apps (Dock/Cmd-Tab visible) via NSWorkspace's activation policy.
-        let regularBundleIds = Set(
-            NSWorkspace.shared.runningApplications
-                .filter { $0.activationPolicy == .regular }
-                .compactMap { $0.bundleIdentifier }
-        )
-        let apps = content.applications.filter {
-            !$0.bundleIdentifier.isEmpty && !$0.applicationName.isEmpty
-                && regularBundleIds.contains($0.bundleIdentifier)
-                && !nonAudioBundleIdDenylist.contains($0.bundleIdentifier)
+        // Listing apps must never enter ScreenCaptureKit: startup, Refresh and
+        // reopening after a permission change all run this command. NSWorkspace
+        // supplies the picker without triggering screen-recording consent.
+        // Resolve the selected app through ScreenCaptureKit only when capturing.
+        let apps: [[String: Any]] = NSWorkspace.shared.runningApplications.compactMap { app in
+            guard app.activationPolicy == .regular,
+                  let bundleId = app.bundleIdentifier, !bundleId.isEmpty,
+                  let name = app.localizedName, !name.isEmpty,
+                  !nonAudioBundleIdDenylist.contains(bundleId)
+            else { return nil }
+            return ["bundleId": bundleId, "name": name, "pid": app.processIdentifier]
         }
-        let payload: [String: Any] = [
-            "apps": apps.map {
-                ["bundleId": $0.bundleIdentifier, "name": $0.applicationName, "pid": $0.processID]
-            }
-        ]
+        let payload: [String: Any] = ["apps": apps]
         let data = try JSONSerialization.data(withJSONObject: payload)
         FileHandle.standardOutput.write(data)
         FileHandle.standardOutput.write("\n".data(using: .utf8)!)
     } catch {
-        writeError("screen_recording_permission_required")
+        writeError("app_listing_failed: \(error.localizedDescription)")
         exit(1)
     }
 }
@@ -185,7 +179,13 @@ func capture(bundleId: String) async {
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
     } catch {
-        writeError("screen_recording_permission_required")
+        let captureError = error as NSError
+        if captureError.domain == SCStreamErrorDomain
+            && captureError.code == SCStreamError.Code.userDeclined.rawValue {
+            writeError("screen_recording_permission_required")
+        } else {
+            writeError("capture_failed: \(error.localizedDescription)")
+        }
         exit(1)
     }
 }

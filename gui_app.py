@@ -609,7 +609,9 @@ class BotController:
                     self.log(
                         "Audio capture failed: Undertow needs Screen Recording "
                         "permission. Enable it in System Settings > Privacy & "
-                        "Security > Screen Recording, then try again."
+                        "Security > Screen & System Audio Recording, then quit "
+                        "and reopen Undertow. The Audio permissions button in "
+                        "Undertow Settings opens that page."
                     )
                 elif err:
                     self.log(f"[audio helper] {err}")
@@ -962,6 +964,10 @@ class SettingsWindow(tk.Toplevel):
         ttk.Button(self, text="FFmpeg / Opus licenses and source", command=self._show_audio_licenses).pack(
             anchor="w", padx=10, pady=(0, 10),
         )
+        if PLATFORM == "mac":
+            ttk.Button(self, text="Audio permissions…", command=lambda: subprocess.run(
+                ["open", SCREEN_RECORDING_SETTINGS_URL], check=False,
+            )).pack(anchor="w", padx=10, pady=(0, 10))
 
     def _show_audio_licenses(self):
         window = tk.Toplevel(self)
@@ -1270,7 +1276,6 @@ class App(ttk.Window):
         self._last_apps = []     # cache for the Settings window: [(bundle_id, name), ...]
         self.hidden_sources = set(self.config_data.get("hidden_sources", []))
         self._button_layout_mode = None
-        self._permission_prompt_shown = False
         self._cards = []  # RoundedCard instances, recolored together on theme toggle
         self._card_fill_frames = []  # plain tk.Frames tinted to match a card, same deal
         self._card_buttons = []  # RoundedButtons living inside a card (page_bg = card_fill)
@@ -1729,19 +1734,10 @@ class App(ttk.Window):
 
         self._append_log(f"Found {len(devices)} audio device(s), {len(apps)} running app(s).")
 
-        if permission_denied and not self._permission_prompt_shown:
-            self._permission_prompt_shown = True
-            self._prompt_screen_recording_permission()
-
-    def _prompt_screen_recording_permission(self):
-        if messagebox.askyesno(
-            "Screen Recording permission needed",
-            "To capture audio from a specific app, Undertow needs Screen "
-            "Recording permission (macOS gates per-app audio capture behind "
-            "it, the same as screen capture).\n\n"
-            "Open System Settings > Privacy & Security > Screen Recording now?",
-        ):
-            subprocess.run(["open", SCREEN_RECORDING_SETTINGS_URL])
+        if permission_denied:
+            # Older development helpers may still ask for capture permission on
+            # discovery. Never layer an Undertow dialog over macOS's consent UI.
+            self._append_log("App discovery failed. Please install the latest Undertow build; audio permissions are available in Settings.")
 
     def _on_connect(self):
         token = self.token_var.get().strip()
