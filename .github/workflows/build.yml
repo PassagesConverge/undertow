@@ -9,6 +9,10 @@ on:
           publishes a GitHub Release). Leave blank for a one-off dev build:
           same builds, but no commit/tag/release, just workflow artifacts.
         required: false
+      store_candidate:
+        description: Build a Store candidate with versioned source links (publish matching sources before submission)
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"              # also builds (and releases) automatically when you push a tag like v1.0.0
@@ -93,7 +97,7 @@ jobs:
 
       - name: Build minimal LGPL FFmpeg (mac)
         env:
-          UNDERTOW_RELEASE_VERSION: ${{ needs.prepare.outputs.is_release == 'true' && needs.prepare.outputs.version || '' }}
+          UNDERTOW_RELEASE_VERSION: ${{ (needs.prepare.outputs.is_release == 'true' || inputs.store_candidate) && needs.prepare.outputs.version || '' }}
         run: |
           brew install pkg-config
           bash native/ffmpeg/build.sh
@@ -160,7 +164,7 @@ jobs:
 
       - name: Build minimal LGPL FFmpeg (windows)
         env:
-          UNDERTOW_RELEASE_VERSION: ${{ needs.prepare.outputs.is_release == 'true' && needs.prepare.outputs.version || '' }}
+          UNDERTOW_RELEASE_VERSION: ${{ (needs.prepare.outputs.is_release == 'true' || inputs.store_candidate) && needs.prepare.outputs.version || '' }}
         shell: msys2 {0}
         run: bash native/ffmpeg/build.sh
 
@@ -221,7 +225,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: Undertow-store
-          path: dist/*.msix
+          path: dist/store-submission/
           if-no-files-found: error
 
   # Runs for a real release: either a tag was pushed directly, or this run's

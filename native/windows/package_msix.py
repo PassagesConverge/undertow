@@ -1,6 +1,8 @@
 """Stage the portable Windows build and package it with the Windows SDK."""
 
 import argparse
+import hashlib
+import json
 import re
 import shutil
 import subprocess
@@ -53,7 +55,26 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="undertow-msix-") as directory:
         stage_package(args.exe, Path(directory), __version__)
         subprocess.run([args.makeappx, "pack", "/d", directory, "/p", str(output), "/o"], check=True)
+        kit = ROOT / "dist/store-submission"
+        kit.mkdir(exist_ok=True)
+        shutil.copy2(Path(directory) / "AppxManifest.xml", kit / "AppxManifest.xml")
+        shutil.copytree(Path(directory) / "Assets", kit / "Assets", dirs_exist_ok=True)
+    shutil.copy2(output, kit / output.name)
+    source = ROOT / "dist/Undertow-ffmpeg-sources-windows.tar.gz"
+    shutil.copy2(source, kit / source.name)
+    shutil.copytree(ROOT / "resources/ffmpeg-licenses", kit / "ThirdPartyNotices", dirs_exist_ok=True)
+    for document in (ROOT / "docs/store").glob("*.md"):
+        shutil.copy2(document, kit / document.name)
+    record = {
+        "version": version,
+        "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        "files": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (output, source)},
+        "source_url": json.loads((kit / "ThirdPartyNotices/build.json").read_text())["source_url"],
+        "windows_app_certification_kit": "Not run; clean Windows test required before submission",
+    }
+    (kit / "BUILD.json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"Created unsigned Store package: {output}")
+    print(f"Store submission materials: {kit}")
 
 
 if __name__ == "__main__":

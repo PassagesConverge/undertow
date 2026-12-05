@@ -173,13 +173,19 @@ built on real macOS/Windows runners — no Windows machine required on your end.
 ### Microsoft Store package
 
 The Windows workflow also creates an unsigned x64 MSIX in the **Undertow-store**
-workflow artifact, using the reserved name **Undertow Sound Stream**. It is not
+workflow artifact, using the reserved name **Undertow Sound Stream**. The artifact
+also includes matching sources, notices, identity/checksum records and submission
+drafts from [`docs/store`](docs/store/SUBMISSION.md). It is not
 attached to public GitHub Releases. Microsoft signs the package when publishing
 through the Store; the unsigned artifact is not a double-click installer.
 
 The identity is recorded in `native/windows/AppxManifest.xml`. The packaging script
 uses `version.py` to produce a four-part Store version (for example, `1.0.3.0`),
 with the fourth component reserved as zero. Increase the app version for updates.
+For a Store candidate, run the workflow on `main` with `store_candidate` enabled
+and leave the release version input blank. This builds the current `version.py`
+without publishing a release. Publish the exact matching source archive at the
+versioned release URL in `BUILD.json` before submitting that candidate to the Store.
 The Store package currently targets x64 Windows 11 (build 22000+) because per-app
 process-loopback capture needs a newer API than standard Windows 10 provides.
 
