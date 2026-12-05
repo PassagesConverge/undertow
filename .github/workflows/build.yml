@@ -119,10 +119,8 @@ jobs:
         # cffi, Info.plist keys) that CLI flags alone can't fully express.
         run: pyinstaller --clean -y Undertow.spec
 
-      - name: Zip the .app for upload
-        run: |
-          cd dist
-          zip -r Undertow-mac.zip Undertow.app
+      - name: Package and verify the extracted macOS app
+        run: python native/mac/package.py dist/Undertow.app dist/Undertow-mac.zip
 
       - uses: actions/upload-artifact@v7
         with:

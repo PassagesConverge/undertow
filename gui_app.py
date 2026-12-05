@@ -611,7 +611,10 @@ class BotController:
                         "permission. Enable it in System Settings > Privacy & "
                         "Security > Screen & System Audio Recording, then quit "
                         "and reopen Undertow. The Audio permissions button in "
-                        "Undertow Settings opens that page."
+                        "Undertow Settings opens that page. If Undertow is already "
+                        "enabled after installing a new development build, quit it "
+                        "and run: tccutil reset ScreenCapture com.passagesconverge.undertow "
+                        "— then reopen it and grant access again."
                     )
                 elif err:
                     self.log(f"[audio helper] {err}")

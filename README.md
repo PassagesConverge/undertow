@@ -304,6 +304,20 @@ permission. Starting per-app capture uses ScreenCaptureKit and may prompt for
 macOS requests that. Undertow logs capture errors without adding a second permission
 dialog. Only audio is sent to Discord.
 
+Development Mac builds use ad-hoc signatures. After replacing the app with a new
+build, macOS can retain permission for the old signature even while the Undertow
+switch appears enabled. Quit Undertow, run the following in Terminal, then reopen
+the app from `/Applications`, start capture, and grant access again:
+
+```sh
+tccutil reset ScreenCapture com.passagesconverge.undertow
+```
+
+This resets only Undertow's screen-capture authorization. A stable Apple signing
+identity is needed to preserve authorization reliably across updates. The build
+verifies signatures before packaging and after extracting the ZIP, which preserves
+the symlinks required by the app's embedded frameworks.
+
 To share an error, click **Copy Log** in the Status panel. You can also select log
 text and use **Command-C** on macOS or **Ctrl-C** on Windows; the context menu
 offers Copy, Copy Log, and Select All.
