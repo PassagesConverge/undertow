@@ -512,18 +512,24 @@ class BotController:
         self.voice_client = None
         self.thread = None
         self.audio_helper_proc = None
+        self._closing = threading.Event()
+        self._client_task = None
 
     def log(self, msg: str):
         self.log_queue.put(msg)
 
     def start(self, token: str):
+        if self._closing.is_set() or (self.thread and self.thread.is_alive()):
+            return
         self.thread = threading.Thread(target=self._run, args=(token,), daemon=True)
         self.thread.start()
 
     def _run(self, token: str):
-        self.loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self.loop)
+        asyncio.run(self._run_client(token))
 
+    async def _run_client(self, token: str):
+        self.loop = asyncio.get_running_loop()
+        self._client_task = asyncio.current_task()
         intents = discord.Intents.default()
         intents.guilds = True
         intents.voice_states = True
@@ -535,18 +541,49 @@ class BotController:
             self.state_queue.put(("ready", None))
 
         try:
-            self.loop.run_until_complete(self.client.start(token))
+            if not self._closing.is_set():
+                await self.client.start(token)
+        except asyncio.CancelledError:
+            pass  # Window close cancels login/reconnect as well as active sessions.
         except discord.LoginFailure:
             self.log("Login failed: invalid bot token.")
             self.state_queue.put(("error", "Invalid bot token."))
         except Exception as e:
             self.log(f"Connection error: {e}")
             self.state_queue.put(("error", str(e)))
+        finally:
+            # Keep the loop alive until voice and gateway cleanup finish.
+            self._client_task = None
+            await self._close_connections()
+
+    async def _close_connections(self):
+        try:
+            if self.voice_client:
+                self.voice_client.stop()
+            self._stop_audio_helper()
+        except Exception as e:
+            self.log(f"Audio shutdown error: {e}")
+        try:
+            if self.voice_client:
+                await asyncio.wait_for(self.voice_client.disconnect(force=True), timeout=3)
+        except Exception as e:
+            self.log(f"Voice disconnect error: {e}")
+        finally:
+            self.voice_client = None
+            if self.client:
+                try:
+                    await asyncio.wait_for(self.client.close(), timeout=3)
+                except Exception as e:
+                    self.log(f"Bot shutdown error: {e}")
 
     def _run_coro(self, coro):
-        if not self.loop:
+        if self._closing.is_set() or not self.loop or not self.loop.is_running():
+            coro.close()
             return
-        asyncio.run_coroutine_threadsafe(coro, self.loop)
+        try:
+            asyncio.run_coroutine_threadsafe(coro, self.loop)
+        except RuntimeError:
+            coro.close()  # The loop can finish between the check and scheduling.
 
     def guilds(self):
         return list(self.client.guilds) if self.client else []
@@ -748,25 +785,20 @@ class BotController:
         self._run_coro(_dc())
 
     def shutdown(self):
+        first_request = not self._closing.is_set()
+        self._closing.set()
+        if first_request and self.loop and self._client_task:
+            try:
+                self.loop.call_soon_threadsafe(
+                    lambda: self._client_task.cancel() if self._client_task else None
+                )
+            except RuntimeError:
+                pass  # Already closed after a failed login or connection loss.
+        if self.thread and self.thread is not threading.current_thread():
+            self.thread.join(timeout=10)
+            if self.thread.is_alive():
+                self.log("Bot shutdown timed out; Discord may take time to show it offline.")
         self._stop_audio_helper()
-        if not self.loop:
-            return
-
-        async def _shutdown():
-            if self.voice_client:
-                try:
-                    await self.voice_client.disconnect()
-                except Exception:
-                    pass
-                self.voice_client = None
-            if self.client:
-                await self.client.close()
-
-        future = asyncio.run_coroutine_threadsafe(_shutdown(), self.loop)
-        try:
-            future.result(timeout=5)
-        except Exception:
-            pass
 
 
 # --------------------------------------------------------------------------
@@ -1291,7 +1323,10 @@ class App(ttk.Window):
         fix_combobox_arrow_centering()
         self.bind("<Configure>", self._on_window_resize)
         self.after(150, self._poll_queues)
+        self._closing_ui = False
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        if PLATFORM == "mac":
+            self.createcommand("::tk::mac::Quit", self._on_close)
 
         if self.config_data.get("show_instructions_on_startup", True):
             self.after(300, self._show_instructions)
@@ -1852,10 +1887,22 @@ class App(ttk.Window):
         self.after(150, self._poll_queues)
 
     def _on_close(self):
-        self._save_current_config()
-        self.controller.shutdown()
-        self.destroy()
+        if self._closing_ui:
+            return
+        self._closing_ui = True
+        try:
+            self._save_current_config()
+        finally:
+            # Configuration write failures must never skip bot cleanup.
+            try:
+                self.controller.shutdown()
+            finally:
+                self.destroy()
 
 
 if __name__ == "__main__":
-    App().mainloop()
+    app = App()
+    try:
+        app.mainloop()
+    finally:
+        app.controller.shutdown()
