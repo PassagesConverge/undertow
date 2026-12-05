@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # macOS: Xcode command line tools, make, pkg-config, python3, curl.
-# Windows: MSYS2 MINGW64 with GCC, make, pkgconf, Python, curl, tar, xz, diffutils.
+# Windows: MSYS2 UCRT64 with GCC, make, pkgconf, Python, curl, tar, xz, diffutils.
 set -euo pipefail
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_dir="$(cd "$script_dir/../.." && pwd)"
 source "$script_dir/sources.env"
 case "$(uname -s)" in
   Darwin) platform=mac; device=avfoundation; export MACOSX_DEPLOYMENT_TARGET=13.0 ;;
-  MINGW64*) platform=windows; device=dshow ;;
-  *) echo 'Build on macOS or in MSYS2 MINGW64.' >&2; exit 1 ;;
+  MINGW64*|UCRT64*)
+    if [[ "${MSYSTEM:-}" != UCRT64 ]]; then
+      echo 'Use the MSYS2 UCRT64 shell and mingw-w64-ucrt-x86_64-gcc.' >&2
+      exit 1
+    fi
+    platform=windows; device=dshow ;;
+  *) echo 'Build on macOS or in MSYS2 UCRT64.' >&2; exit 1 ;;
 esac
 mkdir -p "$repo_dir/build/ffmpeg-downloads"
 work_dir="$(mktemp -d "$repo_dir/build/ffmpeg-${platform}.XXXXXX")"
@@ -59,7 +64,7 @@ fi
   printf 'FFmpeg configure:'; printf ' %q' "${ffmpeg_args[@]}"; printf '\n'
   cc --version
   make --version
-  if [[ "$platform" == windows ]]; then pacman -Q; fi
+  if [[ "$platform" == windows ]]; then echo "MSYS2 environment: $MSYSTEM"; pacman -Q; fi
 } > "$work_dir/BUILD.txt"
 (
   cd "$work_dir/opus-$OPUS_VERSION"

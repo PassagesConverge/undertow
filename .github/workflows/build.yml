@@ -31,7 +31,7 @@ jobs:
       sha: ${{ steps.version.outputs.sha }}
       is_release: ${{ steps.version.outputs.is_release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Determine version
         id: version
@@ -71,11 +71,11 @@ jobs:
     needs: prepare
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.sha }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -98,7 +98,7 @@ jobs:
           brew install pkg-config
           bash native/ffmpeg/build.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Undertow-ffmpeg-sources-mac
           path: dist/Undertow-ffmpeg-sources-mac.tar.gz
@@ -124,7 +124,7 @@ jobs:
           cd dist
           zip -r Undertow-mac.zip Undertow.app
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Undertow-mac
           path: dist/Undertow-mac.zip
@@ -133,11 +133,11 @@ jobs:
     needs: prepare
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.sha }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           architecture: "x64"
@@ -154,11 +154,11 @@ jobs:
 
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
             make pkgconf python curl tar xz diffutils
-            mingw-w64-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gcc
 
       - name: Build minimal LGPL FFmpeg (windows)
         env:
@@ -171,19 +171,20 @@ jobs:
           UNDERTOW_TEST_FFMPEG: resources/ffmpeg-win.exe
         run: python -m unittest discover -s tests -v
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Undertow-ffmpeg-sources-windows
           path: dist/Undertow-ffmpeg-sources-windows.tar.gz
           if-no-files-found: error
 
-      - uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
       - name: Build per-app audio capture helper DLL (WASAPI process loopback)
         shell: pwsh
-        run: native/windows/build.ps1
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ build tools not found" }
+          & "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          native/windows/build.ps1
 
       - name: Generate Windows version-info resource
         run: python native/windows/make_version_file.py resources/windows-version-info.txt
@@ -203,7 +204,7 @@ jobs:
             --hidden-import _cffi_backend `
             gui_app.py
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Undertow-windows
           path: dist/Undertow.exe
@@ -219,7 +220,7 @@ jobs:
           python native/windows/package_msix.py --makeappx $makeAppx.FullName
           if ($LASTEXITCODE -ne 0) { throw "MSIX packaging failed" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Undertow-store
           path: dist/*.msix
@@ -236,14 +237,14 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: Undertow-*
           path: dist
           merge-multiple: true
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.prepare.outputs.version }}
           # Unsigned Store packages are kept as workflow artifacts, not public downloads.

@@ -5,7 +5,7 @@
 #
 # Requires an MSVC dev environment on PATH (cl.exe/link.exe) -- either run this from a
 # "Developer PowerShell for VS" shortcut, or call vcvarsall.bat first. CI sets this up via
-# the ilammy/msvc-dev-cmd action (see .github/workflows/build.yml).
+# Visual Studio's Launch-VsDevShell.ps1 (see .github/workflows/build.yml).
 
 $ErrorActionPreference = "Stop"
 

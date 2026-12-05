@@ -220,7 +220,7 @@ and [manual packaging guide](https://learn.microsoft.com/en-us/windows/msix/desk
 pip install -r requirements-dev.txt
 # Build the pinned minimal FFmpeg and its source/license artifacts:
 # macOS: requires Xcode command line tools, make, pkg-config, python3, curl.
-# Windows: run this step in MSYS2 MINGW64 (see native/ffmpeg/build.sh).
+# Windows: run this step in MSYS2 UCRT64 (see native/ffmpeg/build.sh).
 bash native/ffmpeg/build.sh
 
 # macOS:
